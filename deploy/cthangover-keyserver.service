@@ -1,0 +1,34 @@
+[Unit]
+Description=Cthangover private mod catalog and download server
+After=network.target
+
+[Service]
+Type=simple
+User=cthangover-keyserver
+Group=cthangover-keyserver
+WorkingDirectory=/var/lib/cthangover-keyserver
+StateDirectory=cthangover-keyserver
+StateDirectoryMode=0700
+UMask=0077
+# Replace mods.example.com with the same public origin used in nginx and the game.
+ExecStart=/opt/cthangover-keyserver/keyserver serve --db /var/lib/cthangover-keyserver/keys.db --keys /etc/cthangover-keyserver/server.json --files-root /srv/cthangover-keyserver/archives --listen 127.0.0.1:8080 --public-base-url https://mods.example.com --trusted-proxies 127.0.0.1/32
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# StateDirectory remains writable; archives, keys and binaries remain read-only.
+ReadOnlyPaths=/etc/cthangover-keyserver /srv/cthangover-keyserver/archives
+
+[Install]
+WantedBy=multi-user.target
