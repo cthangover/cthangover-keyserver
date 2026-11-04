@@ -1,0 +1,7 @@
+{
+  "sections": [
+    {"id": "novels", "mods": [{"id": "example_story", "name": "Демонстрационная новелла", "version": "1.0.0", "downloads": []}], "collections": []},
+    {"id": "rpg", "mods": [{"id": "example_rpg", "name": "Демонстрационная RPG", "version": "1.0.0", "downloads": []}], "collections": []}
+  ],
+  "files": []
+}
