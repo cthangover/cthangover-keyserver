@@ -148,15 +148,9 @@ python tests/smoke_linux.py
 Windows-скрипт: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/check.ps1`.
 Проверка игры — [инструкция интеграции](mod-manager.md).
 
-В workspace длительные команды выполняются через общий Windows job-мост.
-Локальные доказательства, исключённые из Git:
-
-- `jobs/done/security_regressions_c15fa58c7766.*`: исходное воспроизведение,
-  exit 1, оба дефекта подтверждены; прочитаны result/state/log.
-- `jobs/done/security_verification_bf58543aa9ee.*`: проверка исправлений, exit 0.
-- `test-results/security-20261103/`: JSONL тестов и отчёты сканера.
-- `jobs/done/security_game_integration_4d25f2767296.*`: 73 C#-теста и оба suite,
-  exit 0; результаты в `test-results/integration-*.json` и `.log`.
+Результаты проверки: исходное воспроизведение подтвердило оба дефекта (exit 1),
+проверка исправлений и 73 C#-теста клиента вместе с обоими сквозными suite
+завершились с exit 0.
 
 Публичные примеры не содержат рабочих секретов. Изменения в исходниках игры
 не потребовались. Реальный публичный сервис и инфраструктура не сканировались.

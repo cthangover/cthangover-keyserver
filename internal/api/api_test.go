@@ -350,3 +350,53 @@ func TestTLSAndDowngradeRejection(t *testing.T) {
 		t.Fatal("classical TLS fallback accepted")
 	}
 }
+
+func requestFrom(h *Handler, addr, path, token string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("GET", "https://example.test"+path, nil)
+	r.RemoteAddr = addr
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
+// Retries of a valid key are normal operation: they hit the key's own budget
+// (429 without a ban) and never lock out other players behind the same IP.
+func TestValidKeyRequestsNeverBanTheirIP(t *testing.T) {
+	h, token, _ := fixture(t)
+	start := h.Now()
+	for n := 0; n < 150; n++ {
+		w := request(h, "GET", "/v1/catalog", token)
+		if n < keyRequestsPerMinute && w.Code != 200 {
+			t.Fatal("valid request refused", n, w.Code, w.Body.String())
+		}
+		if n >= keyRequestsPerMinute && (w.Code != 429 || !strings.Contains(w.Body.String(), `"key_rate_limit"`) || w.Header().Get("Retry-After") != "60") {
+			t.Fatal("key budget not applied", n, w.Code, w.Body.String(), w.Header().Get("Retry-After"))
+		}
+	}
+	if until, blocked, err := h.Store.Ban(context.Background(), "192.0.2.1", start); err != nil || blocked {
+		t.Fatal("valid key banned its IP", until, err)
+	}
+	h.Now = func() time.Time { return start.Add(time.Minute) }
+	assertCatalog(t, request(h, "GET", "/v1/catalog", token), 1, 1)
+}
+
+// Every kind of refusal counts, and IPv6 counts per /64: rotating addresses
+// inside one subscriber prefix does not escape the ban.
+func TestRefusalsBanWholeIPv6Prefix(t *testing.T) {
+	h, token, _ := fixture(t)
+	paths := []string{"/v1/catalog", "/admin", "/v1/download/" + strings.Repeat("A", 43), "/v1/publishing"}
+	for n := 0; n <= 100; n++ {
+		addr := fmt.Sprintf("[2001:db8:1:2::%x]:1234", n+1)
+		w := requestFrom(h, addr, paths[n%len(paths)], "")
+		if (w.Code == 429) != (n == 100) {
+			t.Fatal("ban after the wrong refusal", n, w.Code)
+		}
+	}
+	if w := requestFrom(h, "[2001:db8:1:2:ffff::1]:1", "/v1/catalog", token); w.Code != 429 || !strings.Contains(w.Body.String(), `"ip_blocked"`) {
+		t.Fatal("prefix not banned", w.Code, w.Body.String())
+	}
+	assertCatalog(t, requestFrom(h, "[2001:db8:1:3::1]:1", "/v1/catalog", token), 1, 1)
+}

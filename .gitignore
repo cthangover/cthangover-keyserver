@@ -17,3 +17,39 @@
 /catalog-source.json
 /backups/
 __pycache__/
+*.token.user.json
+# Master keys and issued files wherever they are saved (not only keys/ or private/).
+issuer.json
+server.json
+*.token.*
+*.record.json
+# Private catalog sources, mod archives, SQLite backups and local env files.
+catalog-source*.json
+*.zip
+*.7z
+*.sqlite
+*.bak
+.env
+.env.*
+# AI assistant instructions, memory and work logs stay out of the repository.
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+.claude/
+.opencode/
+.codex/
+.cursor/
+.cursorrules
+.windsurfrules
+.clinerules
+.aider*
+.dsh/
+.github/copilot-instructions.md
+
+# Offline key registry and its previous version contain personal data.
+registry.json
+registry.json.bak
+*.registry.json
+*.registry.json.lock
+registry.json.lock
+.registry-*

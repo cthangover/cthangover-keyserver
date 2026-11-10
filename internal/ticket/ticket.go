@@ -68,6 +68,8 @@ type Claims struct {
 	Sections  []string `json:"sections"`
 	Audience  string   `json:"audience"`
 	ExpiresAt int64    `json:"expires_at,omitempty"`
+	AuthorID  string   `json:"author_id,omitempty"`
+	Admin     bool     `json:"admin,omitempty"`
 }
 
 func Generate(audience string) (Issuer, Server, error) {
@@ -116,6 +118,23 @@ func (s Server) Validate() error {
 }
 
 func Issue(i Issuer, user string, sections []string, now time.Time, expires int64) (string, Record, error) {
+	return IssueForAuthor(i, user, "", sections, now, expires)
+}
+
+// IssueForAuthor binds publishing to an issuer-managed stable identity. Empty
+// authorID preserves read-only legacy grants. Reissues must reuse the same ID.
+func IssueForAuthor(i Issuer, user, authorID string, sections []string, now time.Time, expires int64) (string, Record, error) {
+	return IssueWithAccess(i, user, authorID, sections, false, now, expires)
+}
+
+// IssueWithAccess puts scopes and the administrator role inside the signed,
+// encrypted envelope. A wildcard alone never grants administrative ownership.
+// Administrator keys always expire (expires != 0): a leaked permanent master
+// key would otherwise stay valid until someone notices and revokes it.
+func IssueWithAccess(i Issuer, user, authorID string, sections []string, admin bool, now time.Time, expires int64) (string, Record, error) {
+	if admin {
+		sections = []string{"*"}
+	}
 	if i.Version != Version || len(i.KeyID) != 32 {
 		return "", Record{}, errors.New("invalid issuer configuration")
 	}
@@ -134,9 +153,9 @@ func Issue(i Issuer, user string, sections []string, now time.Time, expires int6
 	if _, err = rand.Read(id); err != nil {
 		return "", Record{}, err
 	}
-	c := Claims{hex.EncodeToString(id), now.Unix(), user, append([]string(nil), sections...), i.Audience, expires}
+	c := Claims{ID: hex.EncodeToString(id), IssuedAt: now.Unix(), User: user, Sections: append([]string(nil), sections...), Audience: i.Audience, ExpiresAt: expires, AuthorID: authorID, Admin: admin}
 	if !c.Valid(now, i.Audience) {
-		return "", Record{}, errors.New("invalid claims or expiry (user/scope/audience too long, invalid sections, or expiry not in future)")
+		return "", Record{}, errors.New("invalid claims or expiry (user/scope/audience too long, invalid sections, expiry not in future, or administrator key without expiry)")
 	}
 	plain := make([]byte, plainSize)
 	if _, err = rand.Read(plain); err != nil {
@@ -200,7 +219,24 @@ func CheckRecord(s Server, r Record) error {
 	return nil
 }
 
+// Open authenticates a bearer: the registration must be signed by the issuer,
+// bound to this exact token, and its claims valid now for this audience.
 func Open(s Server, r Record, raw []byte, now time.Time) (Claims, error) {
+	c, err := Inspect(s, r, raw)
+	if err != nil {
+		return Claims{}, err
+	}
+	if !c.Valid(now, s.Audience) {
+		return Claims{}, ErrInvalid
+	}
+	return c, nil
+}
+
+// Inspect decrypts the claims of a token whose registration is genuine, but
+// does not judge them: an expired or otherwise invalid key is returned as is.
+// Only offline tooling (data retention in keyissuer) may use it; every access
+// decision must go through Open.
+func Inspect(s Server, r Record, raw []byte) (Claims, error) {
 	if len(raw) != TokenBytes || r.TokenHash != Hash(raw) {
 		return Claims{}, ErrInvalid
 	}
@@ -228,14 +264,19 @@ func Open(s Server, r Record, raw []byte, now time.Time) (Claims, error) {
 		return Claims{}, ErrInvalid
 	}
 	var c Claims
-	if err = json.Unmarshal(plain[2:2+n], &c); err != nil || !c.Valid(now, s.Audience) {
+	if err = json.Unmarshal(plain[2:2+n], &c); err != nil {
 		return Claims{}, ErrInvalid
 	}
 	return c, nil
 }
 
+// AdminAuthorID is the default publisher identity of administrator keys. An
+// ordinary key may not carry it: it would silently share ownership of every
+// mod created through an administrator key.
+const AdminAuthorID = "admin"
+
 func (c Claims) Valid(now time.Time, audience string) bool {
-	if len(c.ID) != 64 || c.Audience != audience || !validText(c.Audience, 128) || !validText(c.User, 128) || !ValidSections(c.Sections) || c.IssuedAt <= 0 || c.IssuedAt > now.Unix()+60 {
+	if (c.Admin && (c.AuthorID == "" || c.ExpiresAt == 0 || len(c.Sections) != 1 || c.Sections[0] != "*")) || (!c.Admin && c.AuthorID == AdminAuthorID) || (c.AuthorID != "" && !ValidSection(c.AuthorID)) || len(c.ID) != 64 || c.Audience != audience || !validText(c.Audience, 128) || !validText(c.User, 128) || !ValidScopes(c.Sections) || c.IssuedAt <= 0 || c.IssuedAt > now.Unix()+60 {
 		return false
 	}
 	if _, err := hex.DecodeString(c.ID); err != nil {
@@ -244,8 +285,12 @@ func (c Claims) Valid(now time.Time, audience string) bool {
 	return c.ExpiresAt == 0 || (c.ExpiresAt > c.IssuedAt && now.Unix() < c.ExpiresAt)
 }
 
+// ValidSection checks section, mod, file and author IDs. The first character is
+// a letter or digit: "." and ".." are path components, and names starting with
+// a dot are hidden from the storage-root scanner, so such an ID could never be
+// mirrored or reconciled with the administrator's folders.
 func ValidSection(s string) bool {
-	if len(s) == 0 || len(s) > 64 {
+	if len(s) == 0 || len(s) > 64 || !(s[0] >= 'a' && s[0] <= 'z' || s[0] >= '0' && s[0] <= '9') {
 		return false
 	}
 	for _, r := range s {

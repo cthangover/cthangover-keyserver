@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -22,7 +21,7 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("offline commands: init, issue (use <command> -h)")
+		return errors.New("offline commands: init, issue, lookup, mark, consent, reserve, purge-expired (use <command> -h)")
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	switch args[0] {
@@ -48,52 +47,71 @@ func run(args []string) error {
 		fmt.Println("Created issuer.json and server.json. Move issuer.json to offline storage before deployment.")
 		return nil
 	case "issue":
-		issuerPath := f.String("issuer", "keys/issuer.json", "offline issuer configuration")
-		user := f.String("user", "", "user nickname (stored encrypted)")
-		sections := f.String("sections", "", "comma-separated allowed catalog section IDs")
-		expiry := f.String("expires", "", "RFC3339 expiry; omit for a permanent grant")
-		out := f.String("out", "", "new bearer token file (never printed to logs)")
-		recordPath := f.String("record", "", "detached signed registration file (default <out>.record.json)")
+		return issueCommand(f, args[1:])
+	case "lookup", "mark", "reserve":
+		return registryCommand(f, args[1:])
+	case "consent":
+		return consentCommand(f, args[1:])
+	case "purge-expired":
+		registryPath := f.String("registry", "", "offline registry to purge nicknames and consents withdrawn over 365 days ago")
+		dir := f.String("dir", "private", "folder with issued keys (*.token, *.token.record.json, *.token.user.json), searched recursively")
+		keyFile := f.String("keys", "keys/server.json", "server keys of the same master pair: they decrypt the expiry stored inside each token")
+		graceDays := f.Int("grace-days", int(DefaultPurgeGrace/(24*time.Hour)), "keep a key's files this many days after it expired (renewal, refunds)")
+		dryRun := f.Bool("dry-run", false, "only list the keys whose files would be deleted")
 		if err := parse(f, args[1:]); err != nil {
 			return err
 		}
-		if *out == "" || *sections == "" {
-			return errors.New("--out and --sections required")
+		if *graceDays < 0 || int64(*graceDays) > int64((1<<63-1)/(24*time.Hour)) {
+			return errors.New("--grace-days must be nonnegative and fit a time.Duration")
 		}
-		var i ticket.Issuer
-		if err := localfiles.ReadJSON(*issuerPath, &i); err != nil {
+		var s ticket.Server
+		if err := localfiles.ReadJSON(*keyFile, &s); err != nil {
 			return err
 		}
-		var expires int64
-		if *expiry != "" {
-			t, err := time.Parse(time.RFC3339, *expiry)
-			if err != nil {
-				return errors.New("invalid --expires (expected RFC3339)")
-			}
-			expires = t.Unix()
+		if err := s.Validate(); err != nil {
+			return err
 		}
-		token, r, err := ticket.Issue(i, *user, strings.Split(*sections, ","), time.Now(), expires)
+		var registry *keyRegistry
+		if *registryPath != "" {
+			unlock, err := lockRegistry(*registryPath)
+			if err != nil {
+				return err
+			}
+			defer unlock()
+			registry, err = readRegistry(*registryPath, s.Audience, false)
+			if err != nil {
+				return err
+			}
+		}
+		now := time.Now()
+		r, err := purgeExpired(*dir, s, time.Duration(*graceDays)*24*time.Hour, now, *dryRun, os.Stdout)
 		if err != nil {
 			return err
 		}
-		if *recordPath == "" {
-			*recordPath = *out + ".record.json"
+		if registry == nil {
+			fmt.Println("Note: registry not cleaned; pass --registry to release expired authors' nicknames and purge withdrawn consents.")
+		} else {
+			changed := registry.purgeNames(time.Duration(*graceDays)*24*time.Hour, now, *dryRun, os.Stdout)
+			removed := registry.purgeConsents(now, *dryRun, os.Stdout)
+			if (changed || removed > 0) && !*dryRun {
+				if err = registry.save(*registryPath); err != nil {
+					return err
+				}
+				// Remove the previous personal data only after the sanitized live
+				// registry is committed. A cleanup failure never removes that copy.
+				if err = os.Remove(*registryPath + ".bak"); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return fmt.Errorf("registry saved but personal data backup removal failed: %w", err)
+				}
+			}
 		}
-		if filepath.Clean(*out) == filepath.Clean(*recordPath) {
-			return errors.New("token and record paths must differ")
+		verb := "deleted"
+		if *dryRun {
+			verb = "to delete"
 		}
-		// Creating the record first is safe: it does not contain the bearer. If
-		// token output fails, the orphan record cannot be used for authentication.
-		if err = localfiles.WriteJSON(*recordPath, r); err != nil {
-			return err
-		}
-		if err = localfiles.WriteNew(*out, []byte(token+"\n")); err != nil {
-			return err
-		}
-		fmt.Printf("Issued %d-character token to file; registration hash: %s\n", len(token), r.TokenHash)
+		fmt.Printf("Expired keys %s: %d; active or in grace: %d; permanent: %d; expiry unknown (kept): %d\n", verb, r.Deleted, r.Active, r.Permanent, r.Unknown)
 		return nil
 	default:
-		return errors.New("unknown offline command (use init or issue)")
+		return errors.New("unknown offline command (use init, issue, lookup, mark, consent, reserve or purge-expired)")
 	}
 }
 func parse(f *flag.FlagSet, args []string) error {

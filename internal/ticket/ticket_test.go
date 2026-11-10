@@ -124,3 +124,44 @@ func TestExpiryAndInputValidation(t *testing.T) {
 		t.Fatal("random token accepted")
 	}
 }
+
+// Inspect serves offline retention only: it reads an expired key that Open
+// refuses, but never a token without its genuine registration.
+func TestInspectReadsExpiredButOnlyGenuineKeys(t *testing.T) {
+	now := time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC)
+	i, s, err := Generate("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := now.Add(time.Hour).Unix()
+	token, r, err := Issue(i, "bob", []string{"premium"}, now, expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := Decode(token)
+	later := now.Add(48 * time.Hour)
+	if _, err = Open(s, r, raw, later); err == nil {
+		t.Fatal("expired token accepted by Open")
+	}
+	c, err := Inspect(s, r, raw)
+	if err != nil || c.ExpiresAt != expires || c.User != "bob" {
+		t.Fatalf("Inspect did not read the expired key: %+v %v", c, err)
+	}
+	if _, err = Open(s, r, raw, now); err != nil {
+		t.Fatal("Open refused a valid key after the refactoring:", err)
+	}
+	forged := r
+	forged.Signature = append([]byte(nil), r.Signature...)
+	forged.Signature[0] ^= 1
+	if _, err = Inspect(s, forged, raw); err == nil {
+		t.Fatal("Inspect accepted a forged registration")
+	}
+	other, _, err := Issue(i, "eve", []string{"premium"}, now, expires)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherRaw, _ := Decode(other)
+	if _, err = Inspect(s, r, otherRaw); err == nil {
+		t.Fatal("Inspect accepted a token with another key's registration")
+	}
+}

@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -200,5 +204,73 @@ func TestUnbanAndCleanup(t *testing.T) {
 	}
 	if err := s.Cleanup(ctx, now.Add(8*24*time.Hour)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestGrantsPerTokenAreBounded(t *testing.T) {
+	s := dbForTest(t)
+	ctx := context.Background()
+	issuer, _, err := ticket.Generate("grant-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_, record, err := ticket.Issue(issuer, "Reader", []string{"s"}, now, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Import(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	var bundle catalog.Bundle
+	for n := 0; n < 512; n++ {
+		id := fmt.Sprintf("m%03d", n)
+		bundle.Files = append(bundle.Files, catalog.File{ID: "f" + id, Path: id + ".zip", Name: id + ".zip", SHA256: strings.Repeat("0", 64), Size: 1})
+		bundle.Entries = append(bundle.Entries, catalog.Entry{Section: "s", Kind: "mod", ID: id, Data: []byte(`{"id":"` + id + `","downloads":[{"version":"1","file_ids":["f` + id + `"]}]}`)})
+	}
+	if err = s.ReplaceCatalog(ctx, bundle); err != nil {
+		t.Fatal(err)
+	}
+	secrets := make([]string, 5)
+	for n := range secrets {
+		result, err := s.PersonalCatalog(ctx, []string{"s"}, record.TokenHash, now.Add(time.Duration(n+1)*time.Minute), "https://example.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mod struct {
+			Downloads []struct {
+				URLs []string `json:"urls"`
+			} `json:"downloads"`
+		}
+		if err = json.Unmarshal(result.Mods[0], &mod); err != nil {
+			t.Fatal(err)
+		}
+		secrets[n] = strings.TrimPrefix(mod.Downloads[0].URLs[0], "https://example.test/v1/download/")
+	}
+	var count int
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM download_grants WHERE token_hash=?`, record.TokenHash).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != MaxGrantsPerToken {
+		t.Fatalf("grants per token: %d", count)
+	}
+	if _, found, err := s.Download(ctx, secrets[4], now); err != nil || !found {
+		t.Fatal("newest link evicted", err)
+	}
+	if _, found, err := s.Download(ctx, secrets[0], now); err != nil || found {
+		t.Fatal("oldest link survived the bound", err)
+	}
+}
+
+func TestLimitKeyGroupsIPv6ByPrefix(t *testing.T) {
+	for _, tc := range []struct{ ip, want string }{
+		{"192.0.2.7", "192.0.2.7"},
+		{"::ffff:192.0.2.7", "192.0.2.7"},
+		{"2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"},
+		{"2001:db8:1:2::1", "2001:db8:1:2::/64"},
+	} {
+		if got := LimitKey(netip.MustParseAddr(tc.ip)); got != tc.want {
+			t.Errorf("%s: %s, want %s", tc.ip, got, tc.want)
+		}
 	}
 }

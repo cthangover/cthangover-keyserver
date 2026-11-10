@@ -1,10 +1,8 @@
-﻿# watch-description: Проверить формат Go, целостность зависимостей, все unit-тесты и go vet без рабочих ключей. Ожидается успешная проверка исходников; файлы проекта не форматируются автоматически.
+﻿# Fast source checks: gofmt (without rewriting files), module integrity, unit
+# tests and go vet. No production keys or running server are needed. Go from
+# go.mod must be on PATH.
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
-$workspaceGoBin = Join-Path (Split-Path (Get-Location).Path -Parent) 'tools/go/windows-amd64/1.26.10/go/bin'
-if (Test-Path (Join-Path $workspaceGoBin 'go.exe')) {
-    $env:PATH = $workspaceGoBin + ';' + $env:PATH
-}
 $env:GOTOOLCHAIN = 'local'
 $unformatted = & gofmt.exe -l cmd internal
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

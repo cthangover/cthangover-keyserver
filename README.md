@@ -1,210 +1,205 @@
-# cthangover: закрытый каталог и временная выдача архивов
+# cthangover-keyserver
 
-Самостоятельный Go-проект рядом с `godotcthangover`. Основное развёртывание сервера — Linux amd64; для локальной проверки есть также Windows amd64 EXE. Состояние хранится в собственной SQLite: каталог, регистрации выданных ключей, отзывы, лимиты IP и временные разрешения загрузки. Архивы хранятся в отдельной закрытой папке.
+[Русская версия](README.ru.md)
 
-Снаружи доступны только два GET API: персональный каталог и скачивание по временной ссылке. Нет веб-интерфейса, продажи, оплаты, регистрации пользователей, выпуска токенов или выдачи криптографических ключей через HTTP. Ключ пользователю передаёт владелец лично. `keyissuer` — отдельная офлайн-программа, её не нужно размещать на сервере.
+A self-hosted server for **private mod catalogs** of the cthangover game engine.
+You run your own catalog, issue access keys to people you choose, and they see
+and download only the sections you opened for them, right from the game's mod
+manager. Authors you trust can publish their mods to your catalog from the game.
 
-Подробная проверка криптографических предпосылок и границ защиты — в [SECURITY.md](SECURITY.md).
+- Private catalog sections, with exact names or masks (`rpg_*`, `novel_?`, `*`).
+- Personal, temporary download links; resumable downloads (`Range`).
+- Resumable publishing from the game (`/v1/uploads`), mod ownership per author.
+- Offline key issuing: the signing key never touches the server.
+- Offline key registry, unique author nicknames, renewal from old tokens, and `rename-author`.
+- One Go binary and SQLite; Linux server, Windows tools for the owner.
+- No web UI, no accounts, no payments: access is a key you hand over yourself.
 
-## С чего начать
+## How access works
 
-| Задача | Документ |
-|---|---|
-| Понять порядок проверок и причины решений | [Архитектура сервера](docs/architecture.md) |
-| Поднять свой сервер с systemd и nginx | [Пошаговое развёртывание Linux](docs/deployment.md) |
-| Подключить игру и разобраться в JSON/кэше | [Связка с mod_manager](docs/mod-manager.md) |
-| Посмотреть найденные дефекты и результаты проверки | [Проверка безопасности от 03.11.2026](docs/security-review-2026-11-03.md) |
-| Изменять исходники и повторять проверки | [CONTRIBUTING.md](CONTRIBUTING.md) |
+```
+ Owner's computer (offline)             Your server                    Player
+ ──────────────────────────             ───────────                    ──────
+ keyissuer init
+   ├─ issuer.json   (keep offline)
+   └─ server.json ────────────────────► keyserver serve --keys server.json
 
-Для первой локальной проверки в Windows достаточно Go, `build.bat` и
-`run_local.bat`. Игра нужна только для проверки клиентского сценария.
-Для публичного Linux-развёртывания используйте [инструкцию](docs/deployment.md):
-она разделяет офлайн-выпуск, импорт регистраций, закрытые архивы и HTTP-сервис.
-Примеры конфигурации находятся в `deploy/`; рабочие ключи туда не входят.
+ keyissuer issue --user alice ...
+   ├─ alice.token.record.json ────────► keyserver import --record ...
+   └─ alice.token ──────────────── personally ──────────────────────► game: Catalogs → Add
+                                                                      URL + key
+```
 
-## Сборка в Windows
+1. `keyissuer init` creates a **master pair**. `issuer.json` holds the private
+   signing key: keep it on your own computer, offline, with a backup.
+   `server.json` goes to the server.
+2. For every person, `keyissuer issue` creates two files. The `.token` is the
+   person's **access key**. The `.record.json` is its signed registration,
+   which you import on the server. A token without a registration does nothing.
+3. The player adds your catalog URL and the token in the game
+   (Mods & Collections → Catalogs → Add catalog).
 
-Запустить [build.bat](build.bat). Требуется Go 1.26.10 или новее. В данном workspace BAT сначала ищет установленный инструмент `../tools/go/windows-amd64/1.26.10/go/bin/go.exe`, затем `go` в PATH.
+> **A token is a password, not a public key.** Whoever holds it gets exactly the
+> sections written into it. Give it to one person over a private channel, and
+> revoke it (`keyserver revoke`) if it leaks. Rights are changed by issuing a new
+> token; administrator tokens always have an expiry date.
 
-Результат:
+## Quick start
 
-- `bin/keyserver-linux-amd64` — Linux ELF, amd64, без CGO;
-- `bin/keyissuer.exe` — Windows amd64, офлайн-генератор и выпуск ключей;
-- `bin/keyserver.exe` — Windows amd64, тот же сервер для локальной проверки с игрой.
+Requirements: [Go](https://go.dev/dl/) 1.26.10 or newer. SQLite is built in
+(pure Go), no C compiler needed.
 
-Скрипт проверяет результат каждого шага и возвращает ненулевой код при ошибке. Он не генерирует рабочие ключи, не запускает сервис и не разворачивает его. Драйвер SQLite — `modernc.org/sqlite`, поэтому C-компилятор для кросс-сборки не требуется.
-
-В Linux можно собрать сервер обычным `CGO_ENABLED=0 go build -trimpath -o bin/keyserver ./cmd/keyserver`. Для другой архитектуры необходима соответствующая сборка, например с `GOARCH=arm64`.
-
-## Локальная проверка в Windows с игрой
-
-Запустить **[run_local.bat](run_local.bat)** из Проводника. Он при отсутствии EXE вызывает сборку, создаёт изолированный стенд в `local-dev/`, импортирует тестовый ключ и настоящий ZIP мода `private_test_pack`, затем оставляет сервер работающим на `http://127.0.0.1:18080`. Остановка — Ctrl+C. При ошибке окно остаётся открытым; вывод сервера сохраняется в `local-dev/server.log`. Другой порт: `run_local.bat -Port 18081`. Для сборки и подготовки без запуска: `run_local.bat -PrepareOnly`.
-
-`build.bat` только собирает программы. `keyissuer.exe` не является сервером. EXE без команды выводят справку и завершаются; Linux ELF не запускается как Windows EXE.
-
-Для ручной проверки в текущем исходном проекте игры:
-
-1. Запустить игру с обновлённым ядром и открыть «Моды и коллекции» → **«Каталоги (N)»** в верхней панели.
-2. Нажать «Добавить каталог», ввести название и адрес **127.0.0.1:18080**. Менеджер сам дополнит URL до `/v1/catalog`.
-3. Скопировать строку из `local-dev/local.token` в поле **«Ключ доступа»**, оставить включённым «Использовать этот каталог» и нажать **«Сохранить»**. JSON редактировать не требуется.
-4. Закрыть окно каталогов, найти `private_test_pack` / `Private catalog test` и нажать «Установить». Проверочный текст окажется в `user://mods/private_test_pack/data/check.txt`. Пароль ZIP не нужен: этот стенд проверяет доступ к каталогу и загрузку; шифрование архивов проверяется отдельно.
-
-Список серверов, включение и ключи редактируются в том же окне и сохраняются в профиле игрока. Пустое поле ключа при правке сохраняет прежний ключ; для его удаления есть отдельный переключатель. При смене адреса ключ необходимо ввести заново. В `local-dev/game-config.example.json` по-прежнему есть пример низкоуровневых настроек для ручного администрирования, но игроку он не требуется.
-
-Повторный запуск сохраняет тестовые ключи и регистрации; рабочие каталоги `keys/`, `data/`, `private/` не используются. Стенд слушает только loopback. Перед обычной игрой локальный сервер можно выключить переключателем в окне каталогов. Публичное развёртывание по-прежнему настраивается через `serve` с TLS или HTTPS-прокси, как описано ниже.
-
-Автоматическая проверка пары на Windows (через workspace job-мост): `python -X utf8 tests/integration_windows.py --godot <путь-к-Godot.NET.exe>`. Она запускает настоящий сервер и отдельный открытый каталог, открывает реальный `mod_manager`, нажимает кнопку установки, проверяет байты ZIP, отказ неверному ключу, очистку старых прав, независимость открытого источника, отсутствие ключей/временных URL в логе и приватных данных в дисковом кэше. Временный установленный мод удаляется; файл конфигурации игры не меняется, прежний кэш восстанавливается. Если `private_test_pack` уже установлен, проверка отказывается его заменять. Результат — `test-results/integration-private_catalog.json`, игровой лог — `test-results/integration-private_catalog.log`. Проверка нового окна: добавить `--suite catalog_servers --windowed`; результат — `test-results/integration-catalog_servers.json`.
-
-## Первый выпуск ключей — на компьютере владельца
-
-В Windows, из каталога проекта:
+### Try it locally on Windows
 
 ```bat
-bin\keyissuer.exe init --out keys --audience cthangover-private
-bin\keyissuer.exe issue --issuer keys\issuer.json --user alice --sections novels,rpg --expires 2027-12-31T23:59:59Z --out private\alice.token
+build.bat       :: builds bin\keyserver-linux-amd64, bin\keyserver.exe, bin\keyissuer.exe
+run_local.bat   :: disposable keys and a test mod in local-dev\, server on http://127.0.0.1:18080
 ```
 
-Для постоянного права на раздел параметр `--expires` можно опустить. Идентификаторы разделов: 1–64 символа, строчные латинские буквы, цифры, точка, дефис, подчёркивание. Можно указать до 32 разделов; слишком большие данные, не помещающиеся в токен, отклоняются. Ник ограничен 128 байтами UTF-8.
+In the game, add the catalog `127.0.0.1:18080` with the key from
+`local-dev/local.token` and install `Private catalog test`.
 
-Создаются:
+### Run your own catalog
 
-| Файл | Где хранить |
+```sh
+# 1. On your computer: master pair and a key for a player
+keyissuer init --out keys --audience my-catalog
+keyissuer issue --issuer keys/issuer.json --user alice --sections rpg_*,novels \
+  --expires 2027-12-31T23:59:59Z --out private/alice.token
+
+# 2. On the server: only server.json and the registration
+keyserver import --db data/keys.db --keys keys/server.json --record alice.token.record.json
+
+# 3. Mods: folders section/mod/version under the storage root (e.g. via WinSCP)
+#    private/mods/rpg_story/my_mod/1.0.0/...
+
+# 4. Serve behind an HTTPS reverse proxy
+keyserver serve --db data/keys.db --keys keys/server.json \
+  --files-root private/archives --storage-root private/mods \
+  --listen 127.0.0.1:8080 --public-base-url https://mods.example.com \
+  --trusted-proxies 127.0.0.1/32
+```
+
+On Windows, `keyissuer_gui.bat` opens a window for creating the master pair and
+issuing and renewing keys, including administrator keys, without the command line. For a
+publishing author add `--author-id <stable-id>`; for a catalog administrator use
+`--admin` (an expiry is required). `keyissuer purge-expired` (or the window's
+"Хранение данных" tab) deletes the files of keys that expired more than 30 days
+ago, nicknames included.
+
+The offline `registry.json` beside `issuer.json` (override with `--registry`)
+keeps key history and an optional `consents` array per key. Each consent records
+`kind` (`pd` or `ads`), `version`, `policy_version`, `given_at`, `source`, and
+optional `withdrawn_at`. Times are RFC3339; CLI writes UTC. These facts are stored
+only in the registry, outside token claims and registration files. For the official
+catalog, the payment aggregator's order record is the source of the consent fact;
+the registry holds a manually transferred copy.
+
+Consents are optional and independent of access. To transfer order checkboxes:
+
+```sh
+keyissuer issue --issuer keys/issuer.json --user alice --sections novels --out alice.token \
+  --order 42 --consent-pd 2026-11-09 --consent-ads 2026-11-09 \
+  --consent-policy 2026-11-09 --consent-at 2026-11-10T12:30:00+03:00 --consent-source order
+```
+
+Omit `--consent-pd` or `--consent-ads` for an unchecked box; omit all consent flags
+to issue without consent. When either is supplied, `--consent-policy` and
+`--consent-at` are required. Use the order's consent time, not the issue time;
+future times beyond a five-minute clock tolerance are rejected. Versions and source
+are 1–32 printable ASCII characters; source defaults to `order`. The Windows form
+has two initially unchecked boxes, both version fields and the order time; consent
+checkboxes are cleared on renewal and after issue and are never saved in `.user.json`.
+
+Add later consent (for example, from email) or record withdrawal:
+
+```sh
+keyissuer consent --registry keys/registry.json --order 42 --kind pd --give \
+  --version 2026-11-09 --policy 2026-11-09 --at 2026-11-10T14:00:00Z --source email
+keyissuer consent --registry keys/registry.json --order 42 --kind pd --withdraw
+```
+
+Choose exactly one of `--hash <SHA-512>` or `--order <order>`; order selects every
+key of that order. `--kind pd|ads` and exactly one of `--give` or `--withdraw` are
+required. Giving requires version, policy and time; withdrawal accepts `--at`
+(default: now) and cannot precede consent. One active consent per kind is allowed;
+a duplicate give or a withdrawal without active consent fails for the whole
+selection. `lookup` includes the consent history. `purge-expired --registry ...`
+reports and deletes only consents withdrawn more than 365 days ago, independently
+of `--grace-days`, and removes the previous registry backup after cleanup. Active
+consents remain until the operator records withdrawal. Retain the immutable texts
+of each consent and policy version alongside registry backups.
+
+A complete Linux deployment with systemd and nginx is in
+[docs/deployment.md](docs/deployment.md); examples are in [deploy/](deploy/).
+
+## Security
+
+- Tokens: ML-KEM-1024 + HKDF-SHA-512 + AES-256-GCM for the hidden claims, an
+  ML-DSA-87 signature over each registration. Standard implementations only
+  (Go `crypto/mlkem`, Cloudflare CIRCL); no custom lattice math.
+- A stolen server cannot mint new keys: that needs `issuer.json`.
+- HTTPS only, no query parameters, no caching; every key is checked for
+  registration, revocation, signature, audience and expiry on every request.
+- Refused requests (no or invalid key, unknown links) lead to an IP ban; valid
+  keys never do and get their own rate budget instead. IPv6 counts per /64.
+- Mod entries published by authors are checked against a field whitelist.
+
+The threat model, the known limits and the review reports are in
+[SECURITY.md](SECURITY.md). The protocol has not had an independent
+cryptographic audit. Please report vulnerabilities privately, as described there.
+
+## Documentation
+
+The detailed documentation is currently written in Russian.
+
+| Topic | Document |
 |---|---|
-| `keys/issuer.json` | Только у владельца, офлайн. Приватная подпись ML-DSA и открытый ключ шифрования сервера |
-| `keys/server.json` | На Linux-сервере, закрытый от посторонних. Приватная расшифровка ML-KEM и открытый ключ проверки подписи |
-| `private/alice.token` | Передать пользователю лично. Это секрет доступа, не публичный идентификатор |
-| `private/alice.token.record.json` | Передать администратору для локального импорта в SQLite. Не содержит пользовательский токен или открытые персональные данные |
+| Every command, limit and the HTTP contract | [docs/manual.md](docs/manual.md) |
+| Server design and the order of checks | [docs/architecture.md](docs/architecture.md) |
+| Linux deployment (systemd, nginx, backups, rotation) | [docs/deployment.md](docs/deployment.md) |
+| Game client side (mod manager, cache, publishing) | [docs/mod-manager.md](docs/mod-manager.md) |
+| Threat model and security reviews | [SECURITY.md](SECURITY.md) |
+| Changes | [CHANGELOG.md](CHANGELOG.md) |
+| Building, tests, contributing | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
-`init` не перезаписывает существующий каталог ключей; `issue` не перезаписывает выходные файлы. Токен не печатается в консоль, записывается в файл. В stdout попадает только несекретный хеш регистрации. Для первого развёртывания оба master-файла создаются офлайн, после чего на сервер копируется только `server.json`. Резервные копии хранить раздельно.
+## Keep your keys out of Git
 
-Пользовательская строка содержит ровно 1024 символа Base64URL без `=`; файл дополнительно заканчивается переводом строки. Ник, дата и разделы зашифрованы. Подпись и материал инкапсуляции находятся в регистрации SQLite, поэтому маленькая пользовательская строка не означает маленькую постквантовую подпись.
+Master keys, tokens, registrations, databases, archives and logs must never be
+committed. `.gitignore` excludes them wherever they are saved (`issuer.json`,
+`server.json`, `*.token*`, `*.record.json`, `*.db`, `*.zip`, `*.7z`, …), but it
+cannot remove a secret that was already committed: check `git status` before
+every commit of a fork.
 
-## Подготовка Linux-сервера
+## License
 
-Копируются ELF, `server.json`, файлы регистраций, исходный каталог для импорта и архивы. `issuer.json` и `keyissuer.exe` на сервер не нужны.
+[MIT](LICENSE)
 
-```sh
-chmod +x keyserver-linux-amd64
-umask 077
-mkdir -p keys data private/archives
-./keyserver-linux-amd64 import --db data/keys.db --keys keys/server.json --record alice.token.record.json
-```
+### Optional author consent
 
-Регистрация необходима: без неё сервер не получает отсоединённую подпись и материал расшифровки и возвращает пустой каталог. Повторный импорт регистрации не снимает отзыв.
+Third-party servers require no consent by default. To require a separate consent
+before author publication, set `serve -author-consent-version 2026-11-09
+-author-consent-url https://cthangover.ru/consent-author.html`. The URL must use
+HTTPS; publish a new immutable version when the consent text or scope changes.
+Administrator keys are exempt. Catalog access and downloads remain available
+without this consent.
 
-## Каталог и закрытые файлы
+`GET /v1/publishing` adds `author_consent: {version, url, accepted}` for authors
+when enabled. An unchecked client checkbox must obtain the author's deliberate
+acceptance before `POST /v1/author-consent` with Bearer authentication and JSON
+`{"version":"2026-11-09"}`. The version must match the server; successful retries
+return `200 {"accepted":true}`. The endpoint shares the publishing key budget and
+transport/IP protections. Upload opening and completion return
+`403 {"error":"author_consent_required"}` until the current version is accepted.
 
-[catalog.example.json](catalog.example.json) показывает два раздела без файлов. Это демонстрационные записи, а не готовые моды. Подставить реальные DTO из экспорта cthangover. `mods` и `collections` сохраняют поля движка.
+Schema 6 records author ID, version, author name and UTC RFC3339 acceptance and
+withdrawal times, without IP addresses. Active receipts are retained; withdrawn
+receipts are removed by hourly cleanup after 365 days. Reacceptance archives the
+previous withdrawn receipt for the same retention period. Back up these receipts
+with the registry and retain the versioned legal documents.
 
-Чтобы добавить архив, положить его, например, в `private/archives/story-v1.7z`. В корневом массиве `files` описать:
-
-```json
-{
-  "id": "story-v1",
-  "path": "story-v1.7z",
-  "name": "story-v1.7z",
-  "sha256": "сюда_64_шестнадцатеричных_символа_реального_SHA256"
-}
-```
-
-В записи мода добавить загрузку:
-
-```json
-{
-  "version": "1.0.0",
-  "file_ids": ["story-v1"],
-  "install_sha256": "хеш_распакованного_содержимого_из_экспорта"
-}
-```
-
-`file_ids` — внутреннее поле источника, клиент его не получает. Сервер заменяет его на `urls` с индивидуальными временными ссылками; `archive_sha256` и `size_bytes` берёт из проверенного файла. Если у загрузки несколько `file_ids`, все они должны представлять одинаковые байты с одинаковым хешем.
-
-Импорт на Linux:
-
-```sh
-./keyserver-linux-amd64 import-catalog --db data/keys.db --file catalog-source.json --files-root private/archives
-```
-
-Импорт проверяет SHA-256 и регулярность файлов, запрещает постоянные `downloads[].urls`, абсолютные пути и выход за корень. Каталог заменяется одной транзакцией; серверу не нужен перезапуск для получения новых релизов. Записи одного мода, встречающиеся в нескольких разделах, должны совпадать; в ответе они объединяются без дублей.
-
-Файлы после импорта должны быть неизменяемыми. Для новых байтов нужны новый `file_id` и новый путь. Импорт отклоняет повторное использование исторического пути с другими хешем или размером, даже если ID новый. Это не заменяет запрет изменения файлов на диске: процесс сервера должен иметь только чтение архивов. Старые регистрации файлов сохраняются, чтобы ранее выданные ссылки продолжали работать до срока; старые архивы можно удалять после окончания их последних ссылок. Папку архивов нельзя публиковать через nginx `root`/`alias`, общий object URL или другой HTTP-сервис.
-
-Будущий релиз в уже разрешённом разделе доступен по прежнему пользовательскому ключу. Для персональной поддержки одного продукта удобно иметь стабильный узкий раздел, например `product_story`; широкий раздел `novels` разрешает все его текущие и будущие записи. Изменение списка разделов внутри уже выданного ключа требует нового выпуска; старый ключ можно отозвать локально. Биллинг и отдельная система учёта покупок здесь отсутствуют.
-
-## Запуск
-
-Прямой HTTPS:
-
-```sh
-./keyserver-linux-amd64 serve --db data/keys.db --keys keys/server.json \
-  --files-root private/archives --listen 0.0.0.0:8443 \
-  --public-base-url https://mods.example.com:8443 \
-  --tls-cert /etc/cthangover/tls/cert.pem --tls-key /etc/cthangover/tls/key.pem
-```
-
-Использовать действительный TLS-сертификат, проверяемый клиентом. Прямой TLS требует TLS 1.3 и гибридный обмен `X25519MLKEM768`; клиент без его поддержки не подключится. Совместимость Godot/.NET и конкретной ОС надо проверить при интеграции клиента.
-
-За локальным HTTPS-прокси:
-
-```sh
-./keyserver-linux-amd64 serve --db data/keys.db --keys keys/server.json \
-  --files-root private/archives --listen 127.0.0.1:8080 \
-  --public-base-url https://mods.example.com --trusted-proxies 127.0.0.1/32
-```
-
-Прокси обязан **перезаписывать**, а не дополнять `X-Real-IP` реальным IP клиента и `X-Forwarded-Proto` значением `https`. Не доверять заголовкам посетителя. Настроить постквантовый обмен на публичном TLS прокси отдельно. Отключить кэширование ответов и логирование `Authorization` и полных URL `/v1/download/…`; они содержат временные секреты. Публичный origin задаётся явно, входящий `Host` его не меняет.
-
-Локальное HTTP для разработки включается только флагом `--insecure-local-http`, с loopback listener и loopback `--public-base-url`. Это не конфигурация публичного размещения.
-
-Запускать сервис отдельным непривилегированным пользователем. SQLite и её WAL/SHM — на локальном диске с закрытыми правами. Приватные конфигурации и исходный каталог не должны находиться в публичном document root. SQLite не зашифрована целиком: хотя персональные данные токенов остаются зашифрованы, каталоги и служебные IP-данные доступны владельцу БД. Для резервного копирования работающей SQLite нужен корректный backup/snapshot с учётом WAL.
-
-## HTTP-контракт
-
-### GET /v1/catalog
-
-Секрет передаётся только в `Authorization: Bearer <token>`. Query-параметры не принимаются. Сервер проверяет регистрацию и отзыв, постквантовую подпись, расшифровку, аудиторию и срок; затем выбирает записи только из разделов ключа.
-
-Для неверного, неизвестного, отозванного, истёкшего ключа либо отсутствующего заголовка:
-
-```json
-{"catalog":{"version":1},"mods":[],"collections":[]}
-```
-
-При доступе возвращаются только разрешённые записи и новые временные `downloads[].urls`. В `catalog.links_expire_at` указывается крайний срок ссылок. Неизвестные серверу разделы ничего не добавляют. Ник, дата выдачи, внутренние разделы и криптографические ключи не выдаются. Это JSON, защищённый HTTPS; дополнительного шифрования JSON поверх TLS нет.
-
-Первые 100 запросов каталога с одного IP за скользящие 60 секунд обрабатываются; 101-й блокирует IP на семь суток. Считаются повторные, неверные и пустые ключи. Блокировка хранится в SQLite, переживает перезапуск и не продлевается каждым новым запросом. Истёкшее окно считается без привязки к календарной минуте. `X-Forwarded-For` не используется, IPv4-mapped IPv6 приводятся к IPv4.
-
-### GET /v1/download/<случайное-разрешение>
-
-Каждая ссылка относится к одному архиву и одному выданному ключу. По умолчанию живёт два часа, но не дольше самого ключа. Проверяется существование разрешения, срок и текущий отзыв исходного ключа. Ссылки нельзя получить по одному ID мода или имени файла. Неверная, отозванная, истёкшая ссылка возвращает одинаковый HTTP 404.
-
-Ссылка допускает повторные скачивания и `Range`/`If-Range` для докачки, пока действует. Обновление каталога создаёт новые ссылки и не продлевает старые. После срока требуется снова запросить каталог. Для докачки по новой ссылке клиент должен убедиться, что версия и SHA-256 совпадают.
-
-Запросы файлов не расходуют лимит 100 проверок ключей, но IP-блокировка применяется и к ним. Дополнительно ограничены одновременные передачи: четыре на IP, 32 на процесс. Передача имеет write deadline до срока ссылки. Отзыв ключа немедленно запрещает **новые** запросы, уже начатая передача не опрашивает отзыв в каждом блоке. Один серверный процесс рекомендуется для общей политики ограничения параллельных скачиваний.
-
-HTTP 429 обозначает бан IP или предел четырёх параллельных скачиваний на IP; при бане есть `Retry-After`. Общий предел 32 скачиваний на процесс возвращает 503. HTTP 503 означает отказ БД/перегрузку и не должен интерпретироваться клиентом как отзыв ключа. Неверный метод — 405. На всех ответах выставляется `Cache-Control: no-store, private`.
-
-## Локальное администрирование
-
-```sh
-./keyserver-linux-amd64 revoke --db data/keys.db --hash SHA512_ИЗ_РЕГИСТРАЦИИ
-./keyserver-linux-amd64 unban --db data/keys.db --ip 203.0.113.5
-```
-
-Отзывать можно также по `--token-file`, если файл имеется у администратора. Команды `import`, `import-catalog`, `revoke`, `unban` доступны локально и не имеют HTTP-эквивалентов. В сервере отсутствуют команды `init` и `issue`.
-
-Ротация: офлайн создать новую пару в другом каталоге, добавить новый `server.json` к `serve --keys old-server.json,new-server.json` и перезапустить сервис. Старый файл сохранять, пока старые ключи должны действовать. Новые регистрации импортировать с соответствующим `--keys`. Ротация сама по себе не меняет индивидуальные отзывы.
-
-## Интеграция с cthangover
-
-Клиент использует envelope `catalog/mods/collections`. Игрок управляет серверами через окно «Каталоги (N)»; его список хранится в `user://catalog_servers.json`, ключи — отдельно в `user://catalog_keys/`. Стартовые `catalog_urls` и `catalog_token_files` из `mod_config.json` используются до первого пользовательского изменения списка. Для каждого приватного каталога точный URL сопоставляется с файлом токена. Bearer передаётся только этому запросу через HTTPS (для локальной разработки допустим HTTP на буквальный loopback IP), редиректы приватных запросов отключены. Клиент повторно читает файл при обновлении, не пишет приватные записи и временные ссылки в дисковый кэш, очищает прежние записи при пустом ответе и обновляет каталог перед установкой при настроенном приватном источнике. Открытые каталоги объединяются независимо и продолжают кэшироваться. При ошибке запроса показывается ошибка обновления; серверный HTTP 503 не является отзывом ключа. Уже установленные моды сохраняются.
-
-Сервис не создаёт и не распаковывает 7z, не выдаёт пароль архива и не запрещает хранить установленный мод. Архивы заранее шифруются с сокрытием имён; пароль конкретного мода владелец передаёт отдельно. Уже скачанные и распакованные копии у пользователя остаются.
-
-## Проверки
-
-`sh scripts/check.sh` (Linux/macOS) или `scripts/check.ps1` (Windows): форматирование без записи, `go mod verify`, `go test -count=1 ./...`, `go vet ./...`. Сборка — `build.bat` либо `go build`. Тесты проверяют подмену криптографического материала, сроки, отзыв, отсутствие утечек разделов, временные ссылки, Range, реальный TLS и отказ от classical-only обмена, параллельный лимит SQLite и сохранение банов после перезапуска. Известные уязвимости проверяются `govulncheck` отдельно для Linux-сервера и Windows-программ. Актуальные результаты — в [отчёте проверки](docs/security-review-2026-11-03.md).
-
-В этом workspace сборка и длительные проверки запускаются через общий Windows job-мост по правилам `/workspace/AGENTS.md`. Рабочие ключи не создавались, сервис публично не развёрнут.
-
-Историческая проверка от 2026-10-31, до добавления Windows-сервера и интеграции клиента: 20 тестов прошли, `go vet` и `build.bat` успешны. Реальный Linux ELF проверен локальным сквозным тестом (`tests/smoke_linux.py`), включая каталог, файлы, Range, срок ссылки и отзыв. `govulncheck` не обнаружил известных уязвимостей в Linux-сервере и Windows-генераторе. Локальный отчёт со SHA-256 бинарников: `test-results/verification.json` (локальный артефакт, исключён из Git). Для повторения Linux smoke-теста дополнительно собрать Linux-версию генератора в `test-results/keyissuer-linux-amd64`; рабочие ключи в этом тесте не используются.
+With the service stopped, run `keyserver withdraw-author-consent --db data/keys.db
+--author-id X`. This withdraws all versions without revoking the key. It does not
+unpublish mods: this server currently has no unpublish command. The operator must
+handle removal separately, including storage indexing and issued download grants;
+withdrawal alone is not a complete response to a removal request.

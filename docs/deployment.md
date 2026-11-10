@@ -52,12 +52,21 @@ sudo install -o root -g cthangover-keyserver -m 0640 server.json /etc/cthangover
 sudo install -d -o cthangover-keyserver -g cthangover-keyserver -m 0700 /var/lib/cthangover-keyserver
 sudo install -d -o root -g cthangover-keyserver -m 0750 /srv/cthangover-keyserver
 sudo install -d -o root -g cthangover-keyserver -m 0750 /srv/cthangover-keyserver/archives
+sudo install -d -o cthangover-keyserver -g cthangover-keyserver -m 0700 /srv/cthangover-keyserver/archives/uploads
+sudo install -d -o cthangover-keyserver -g cthangover-keyserver -m 0700 /srv/cthangover-keyserver/archives/snapshots
+sudo install -d -o cthangover-keyserver -g cthangover-keyserver -m 0700 /srv/cthangover-keyserver/mods
 ```
 
 Если системный пользователь уже существует, создавать его заново не нужно.
 Не помещайте эти каталоги под nginx document root. Бинарник, ключи и архивы
-принадлежат администратору; сервис читает их, но не может изменять. Только
-`/var/lib/cthangover-keyserver` доступен сервису для записи SQLite/WAL/SHM.
+принадлежат администратору; сервис читает их, но не может изменять. Для записи доступны `/var/lib/cthangover-keyserver` (SQLite/WAL/SHM) и
+`/srv/cthangover-keyserver/archives/uploads` (исходные сетевые архивы),
+`/srv/cthangover-keyserver/archives/snapshots` (неизменяемые снимки релизов) и
+`/srv/cthangover-keyserver/mods` (папки раздел/мод/версия для WinSCP и mod_manager).
+Обновите unit и nginx из `deploy/`: новые маршруты `/v1/publishing` и
+`/v1/uploads`, `/v1/sections` обязательны для публикации из игры. `/v1/uploads` допускает тело
+до 201 МиБ (архив до 200 МиБ) и ждёт следующий пакет до 120 с: медленная связь не обрывается,
+зависшая продолжается с сохранённого места. Импортированные архивы остаются read-only.
 SQLite не размещайте на сетевой файловой системе.
 
 ## 3. Импортировать доступ и каталог
@@ -175,7 +184,7 @@ WAF/CDN/APM и внешние логи требуют такой же полит
 **Политика TLS:** unit за прокси не задаёт группы обмена публичного nginx.
 Шаблон задаёт TLS 1.3, но не обещает постквантовый обмен. Его настройка зависит
 от nginx/OpenSSL и должна быть проверена с целевым клиентом. Вариант прямого
-TLS сервера из README допускает только `X25519MLKEM768`; на некоторых клиентах
+TLS сервера из [руководства](manual.md#запуск) допускает только `X25519MLKEM768`; на некоторых клиентах
 Godot/.NET/ОС такой обмен может быть недоступен. HTTP-интеграционные тесты этого
 не проверяют. Не отключайте проверку сертификата ради совместимости.
 
@@ -191,9 +200,10 @@ curl --fail --silent --show-error https://mods.example.com/v1/catalog
 в командную строку или историю shell. Проверьте, что архив скачивается только
 по выданной ссылке, а произвольный `/v1/download/unknown` возвращает 404.
 
-Регулярный health probe не должен сам достигать 101 запроса за минуту с одного
-IP: даже анонимные проверки входят в лимит. Мониторинг раз в минуту оставляет
-запас, но учитывайте общий NAT с пользователями. Отдельного `/health` API нет.
+Анонимный health probe получает пустой каталог и считается отказом: 101 отказ
+за минуту с одного IP даёт бан. Мониторинг раз в минуту оставляет большой
+запас. Запросы игроков с действующими ключами отказами не считаются. Отдельного
+`/health` API нет.
 
 ## Обновление, отзыв, восстановление
 
@@ -246,3 +256,28 @@ sudo -u cthangover-keyserver /opt/cthangover-keyserver/keyserver unban \
 | Импорт запрещает прежний путь | Верните старые байты на прежний путь, новый релиз публикуйте отдельно |
 
 Не прикладывайте токены и полные временные URL к публичным отчётам.
+
+## Доступ для авторов
+
+Выпускайте ключ с `--author-id <постоянный-id>` и импортируйте регистрацию.
+Повторно используйте тот же ID при продлении и смене master-пары. Ключи без
+этого параметра сохраняют прежний доступ для чтения. Для уже импортированных
+модов локально выполните `keyserver assign-author --db <db> --id <mod-id>
+--author-id <id>`. Подробности — [публикация модов](manual.md#публикация-авторских-модов).
+Сохраняйте в резервной копии БД вместе с `mod_owners` и все исторические файлы,
+включая `archives/uploads`; старые временные ссылки могут ссылаться на них.
+
+## Автоматический каталог WinSCP
+
+Обновлённый systemd unit использует `--storage-root /srv/cthangover-keyserver/mods`.
+Кладите туда раздел/мод/версия с файлами мода или готовым ZIP/7z: сервер индексирует
+папки без `import-catalog`. Для разрешений используйте маски `rpg_*`, `novel_?`;
+для ключа администратора — `keyissuer issue --admin`. Конкретные команды,
+`.owner.json`, `.release.json` и правила безопасной передачи больших папок —
+в разделе [хранилища](manual.md#хранилище-модов-и-загрузка-через-winscp).
+
+Не удаляйте исторические snapshots, пока могут действовать выданные ссылки.
+Копируйте БД, storage-root и весь files-root. Пример nginx оставляет до 330 секунд
+на upstream-ответ/передачу: это покрывает серверный лимит пяти минут на загрузку
+архива. Изменение конфигурации и перезапуск существующего сервиса выполняются
+администратором; примеры сами ничего не развёртывают.

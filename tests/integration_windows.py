@@ -1,9 +1,10 @@
-"""Run via the host job bridge: real Windows server + Godot mod_manager UI.
+"""Real Windows server + Godot mod_manager UI, run on a Windows host.
 
-Uses local-dev fixture keys only. Restores game cache and removes the installed
+Uses isolated fixture keys only. Restores game cache and removes the installed
 probe mod through the game suite. Does not edit the player's mod configuration.
 """
 import argparse
+import datetime
 import http.server
 import json
 import os
@@ -12,6 +13,7 @@ import shutil
 import socket
 import subprocess
 import threading
+import tempfile
 import urllib.request
 import time
 
@@ -40,20 +42,51 @@ class PublicCatalog(http.server.BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN") or shutil.which("godot.exe"))
-    parser.add_argument("--suite", choices=["private_catalog", "catalog_servers"], default="private_catalog")
+    parser.add_argument("--suite", choices=["private_catalog", "catalog_servers", "publishing"], default="private_catalog")
     parser.add_argument("--windowed", action="store_true")
+    parser.add_argument("--shots", type=Path, help="optional folder for documentation screenshots of the catalog windows")
     args = parser.parse_args()
     if not args.godot:
         raise RuntimeError("Godot .NET executable is required (--godot or GODOT_BIN)")
     with socket.socket() as reservation:
         reservation.bind(("127.0.0.1", 0))
         port = reservation.getsockname()[1]
-    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                    str(PROJECT / "scripts/run_local.ps1"), "-Port", str(port), "-PrepareOnly"],
-                   cwd=PROJECT, check=True, timeout=120)
-    fixture = PROJECT / "local-dev"
     out = PROJECT / "test-results"
     out.mkdir(exist_ok=True)
+    fixture_cleanup = None
+    if args.suite == "publishing":
+        fixture_cleanup = tempfile.TemporaryDirectory(prefix="publishing-", dir=out)
+        fixture = Path(fixture_cleanup.name)
+        def cli(tool, *arguments):
+            subprocess.run([str(PROJECT / "bin" / tool), *arguments], cwd=fixture, check=True, timeout=30)
+        cli("keyissuer.exe", "init", "--out", "keys", "--audience", "publishing-test")
+        for filename, name, author in [("local.token", "Reader", ""),
+                                       ("publish.token", "Publisher", "integration-author"),
+                                       ("renewed.token", "Publisher Renamed", "integration-author")]:
+            arguments = ["issue", "--issuer", "keys/issuer.json", "--user", name,
+                         "--sections", "local_test", "--out", filename]
+            if author:
+                arguments += ["--author-id", author]
+            cli("keyissuer.exe", *arguments)
+            cli("keyserver.exe", "import", "--record", filename + ".record.json")
+        cli("keyissuer.exe", "issue", "--issuer", "keys/issuer.json", "--user", "Administrator", "--admin",
+            "--expires", (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"), "--out", "admin.token")
+        cli("keyserver.exe", "import", "--record", "admin.token.record.json")
+        cli("keyissuer.exe", "issue", "--issuer", "keys/issuer.json", "--user", "Masked Author", "--author-id", "integration-author",
+            "--sections", "admin_*", "--out", "masked.token")
+        cli("keyserver.exe", "import", "--record", "masked.token.record.json")
+        disk_mod = fixture / "private/mods/admin_storage/test_storage_pack/1.0.0"
+        disk_mod.mkdir(parents=True)
+        (disk_mod / "manifest.json").write_text(json.dumps({"id": "test_storage_pack", "version": "1.0.0", "name": "Filesystem storage test", "category": "other"}), encoding="utf-8")
+        (disk_mod / "content.txt").write_text("Storage discovered automatically.", encoding="utf-8")
+        (disk_mod / ".ready").touch()
+
+    else:
+        fixture_cleanup = tempfile.TemporaryDirectory(prefix=args.suite + "-", dir=out)
+        fixture = Path(fixture_cleanup.name)
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                        str(PROJECT / "scripts/run_local.ps1"), "-Port", str(port), "-PrepareOnly", "-DataRoot", str(fixture)],
+                       cwd=PROJECT, check=True, timeout=120)
     public = http.server.ThreadingHTTPServer(("127.0.0.1", 0), PublicCatalog)
     thread = threading.Thread(target=public.serve_forever, daemon=True)
     thread.start()
@@ -77,15 +110,23 @@ def main():
                 env = os.environ.copy()
                 env["CTHANGOVER_PRIVATE_CATALOG_URL"] = origin + "/v1/catalog"
                 env["CTHANGOVER_PRIVATE_TOKEN_FILE"] = str(fixture / "local.token")
+                env["CTHANGOVER_PUBLISH_ADMIN_TOKEN_FILE"] = str(fixture / "admin.token")
+                env["CTHANGOVER_PUBLISH_MASKED_TOKEN_FILE"] = str(fixture / "masked.token")
+                env["CTHANGOVER_PUBLISH_TOKEN_FILE"] = str(fixture / "publish.token")
+                env["CTHANGOVER_PUBLISH_RENEWED_TOKEN_FILE"] = str(fixture / "renewed.token")
                 env["CTHANGOVER_PUBLIC_CATALOG_URL"] = f"http://127.0.0.1:{public.server_port}/catalog.json"
-                env["CTHANGOVER_CATALOG_SHOT"] = str(PROJECT.parent / "art_sources/cthangover/mod_manager/documentation/catalog_servers/captures/catalog-servers.png")
-                env["CTHANGOVER_CATALOG_FILTER_SHOT"] = str(PROJECT.parent / "art_sources/cthangover/mod_manager/documentation/catalog_filter/captures/catalog-filter.png")
+                if args.shots:
+                    env["CTHANGOVER_CATALOG_SHOT"] = str(args.shots / "catalog-servers.png")
+                    env["CTHANGOVER_CATALOG_FILTER_SHOT"] = str(args.shots / "catalog-filter.png")
+                    if args.suite == "publishing" and args.windowed:
+                        env["CTHANGOVER_PUBLISH_ADMIN_SHOT"] = str(args.shots / "publishing-admin.png")
+                        env["CTHANGOVER_PUBLISH_SHOT"] = str(args.shots / "publishing.png")
                 display = ["--windowed", "--resolution", "1600x1000"] if args.windowed else ["--headless"]
                 result = subprocess.run([args.godot, "--path", ".", *display, "--", "--frontend", "--itest=" + args.suite],
                     cwd=PROJECT.parent / "godotcthangover", env=env, capture_output=True, timeout=150)
                 raw = result.stdout + b"\nSTDERR:\n" + result.stderr
-                token = (fixture / "local.token").read_bytes().strip()
-                if token in raw:
+                tokens = [path.read_bytes().strip() for path in fixture.glob("*.token")]
+                if any(token in raw for token in tokens):
                     raise RuntimeError("bearer found in game output; output withheld")
                 text = raw.decode("utf-8", errors="replace")
                 (out / ("integration-" + args.suite + ".log")).write_text(text, encoding="utf-8")
@@ -103,9 +144,15 @@ def main():
         public.shutdown()
         public.server_close()
         thread.join(timeout=2)
+        if fixture_cleanup is not None:
+            fixture_cleanup.cleanup()
     checks = ["anonymous denial", "private catalog and public catalog merge", "manager install button",
               "installed archive bytes", "invalid key removes stale entries", "public source survives",
               "no bearer or temporary URL in game output", "no bearer at public source", "clean shutdown"]
+    if args.suite == "publishing":
+        checks = ["anonymous denial", "publishing form and verified author", "folder packaging",
+                  "hidden files excluded", "real upload and private download", "archive/install checksums",
+                  "renewed key updates owned mod", "release history retained", "no secrets in logs", "clean shutdown"]
     if args.suite == "catalog_servers":
         checks += ["visible hub opened from main menu", "source count", "add source with bare loopback address",
                    "masked key input", "reopen persisted source", "edit and disable source", "reenable with saved key",

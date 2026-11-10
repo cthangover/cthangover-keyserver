@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -58,7 +59,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if schemaVersion > 1 {
+	if schemaVersion > 6 {
 		db.Close()
 		return nil, errors.New("database schema is newer than this server")
 	}
@@ -94,7 +95,35 @@ CREATE TABLE IF NOT EXISTS download_grants (
  expires_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS grants_expiry ON download_grants(expires_ms);
-PRAGMA user_version=1;`)
+CREATE INDEX IF NOT EXISTS grants_token ON download_grants(token_hash,expires_ms);
+CREATE TABLE IF NOT EXISTS mod_owners (
+ id TEXT PRIMARY KEY, author_id TEXT NOT NULL
+);
+INSERT OR IGNORE INTO mod_owners(id,author_id) SELECT DISTINCT id,'' FROM catalog_entries WHERE kind='mod';
+CREATE TABLE IF NOT EXISTS catalog_sections (id TEXT PRIMARY KEY);
+INSERT OR IGNORE INTO catalog_sections(id) SELECT DISTINCT section FROM catalog_entries;
+CREATE TABLE IF NOT EXISTS repository_sections (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS repository_entries (
+ section TEXT NOT NULL,id TEXT NOT NULL,fingerprint TEXT NOT NULL,data BLOB NOT NULL,
+ PRIMARY KEY(section,id)
+);
+CREATE TABLE IF NOT EXISTS upload_sessions (
+ id TEXT PRIMARY KEY, author_id TEXT NOT NULL, token_hash TEXT NOT NULL,
+ section TEXT NOT NULL, mod_id TEXT NOT NULL, version TEXT NOT NULL, entry BLOB NOT NULL,
+ file_id TEXT NOT NULL, extension TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL,
+ updated_ms INTEGER NOT NULL, result BLOB
+);
+CREATE INDEX IF NOT EXISTS upload_sessions_author ON upload_sessions(author_id,updated_ms);
+CREATE TABLE IF NOT EXISTS author_consents (
+ author_id TEXT NOT NULL, version TEXT NOT NULL, author_name TEXT NOT NULL,
+ accepted_at TEXT NOT NULL, withdrawn_at TEXT,
+ PRIMARY KEY(author_id,version)
+);
+CREATE TABLE IF NOT EXISTS author_consent_history (
+ id INTEGER PRIMARY KEY, author_id TEXT NOT NULL, version TEXT NOT NULL,
+ author_name TEXT NOT NULL, accepted_at TEXT NOT NULL, withdrawn_at TEXT NOT NULL
+);
+PRAGMA user_version=6;`)
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -137,7 +166,29 @@ func (s *Store) ReplaceCatalog(ctx context.Context, bundle catalog.Bundle) error
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM catalog_entries"); err != nil {
+	// Author uploads survive administrative refreshes. Imported IDs are reserved
+	// even after removal, so another publisher cannot claim a legacy mod.
+	for _, e := range bundle.Entries {
+		if e.Kind != "mod" {
+			continue
+		}
+		var owner string
+		err = tx.QueryRowContext(ctx, `SELECT author_id FROM mod_owners WHERE id=?`, e.ID).Scan(&owner)
+		if err == nil && owner != "" {
+			return errors.New("catalog import conflicts with an author-owned mod")
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO mod_owners(id,author_id) VALUES(?,'')`, e.ID); err != nil {
+			return err
+		}
+	}
+	// The import replaces only what it manages: author uploads and mods indexed
+	// from storage-root stay. The scanner skips unchanged folders by fingerprint,
+	// so a deleted storage entry would otherwise never come back.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM catalog_entries WHERE (kind<>'mod' OR id NOT IN (SELECT id FROM mod_owners WHERE author_id<>''))
+ AND NOT (kind='mod' AND EXISTS (SELECT 1 FROM repository_entries r WHERE r.section=catalog_entries.section AND r.id=catalog_entries.id))`); err != nil {
 		return err
 	}
 	stmt, err := tx.PrepareContext(ctx, `INSERT INTO catalog_entries(section,kind,id,data) VALUES(?,?,?,?)`)
@@ -145,7 +196,29 @@ func (s *Store) ReplaceCatalog(ctx context.Context, bundle catalog.Bundle) error
 		return err
 	}
 	defer stmt.Close()
+	for _, section := range bundle.Sections {
+		if !ticket.ValidSection(section) {
+			return ticket.ErrInvalid
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO catalog_sections(id) VALUES(?)`, section); err != nil {
+			return err
+		}
+	}
 	for _, e := range bundle.Entries {
+		if e.Kind == "mod" {
+			// Remaining rows are author uploads or storage-root mods. Every copy of
+			// a mod shares one data blob, so a second source would be overwritten.
+			var kept int
+			if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_entries WHERE kind='mod' AND id=?`, e.ID).Scan(&kept); err != nil {
+				return err
+			}
+			if kept != 0 {
+				return fmt.Errorf("catalog import conflicts with storage-root mod %s", e.ID)
+			}
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO catalog_sections(id) VALUES(?)`, e.Section); err != nil {
+			return err
+		}
 		if _, err = stmt.ExecContext(ctx, e.Section, e.Kind, e.ID, e.Data); err != nil {
 			return err
 		}
@@ -225,6 +298,13 @@ func (s *Store) PersonalCatalog(ctx context.Context, sections []string, tokenHas
 			}
 		}
 	}
+	// Bound the grants of one token: every refresh mints new links, and a
+	// legitimate client only uses the newest ones. Older links beyond the bound
+	// stop working early instead of growing the table at the request rate.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM download_grants WHERE token_hash=? AND hash IN
+ (SELECT hash FROM download_grants WHERE token_hash=? ORDER BY expires_ms DESC, rowid DESC LIMIT -1 OFFSET ?)`, tokenHash, tokenHash, MaxGrantsPerToken); err != nil {
+		return catalog.Empty(), err
+	}
 	if err = tx.Commit(); err != nil {
 		return catalog.Empty(), err
 	}
@@ -233,6 +313,9 @@ func (s *Store) PersonalCatalog(ctx context.Context, sections []string, tokenHas
 	}
 	return result, nil
 }
+
+// MaxGrantsPerToken keeps four full catalogs (512 links each) of one token.
+const MaxGrantsPerToken = 2048
 
 func GrantHash(secret string) string {
 	h := sha512.Sum512([]byte(secret))
@@ -285,15 +368,18 @@ func (s *Store) Ban(ctx context.Context, ip string, now time.Time) (time.Time, b
 
 func (s *Store) Catalog(ctx context.Context, sections []string) (catalog.Catalog, error) {
 	result := catalog.Empty()
-	if !ticket.ValidSections(sections) {
+	if !ticket.ValidScopes(sections) {
 		return result, ticket.ErrInvalid
 	}
 	args := make([]any, len(sections))
 	for n, s := range sections {
 		args[n] = s
 	}
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(sections)), ",")
-	rows, err := s.db.QueryContext(ctx, `SELECT kind,id,data FROM catalog_entries WHERE section IN (`+placeholders+`) ORDER BY kind,id`, args...)
+	predicates := make([]string, len(sections))
+	for n := range predicates {
+		predicates[n] = "section GLOB ?"
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT kind,id,data FROM catalog_entries WHERE (`+strings.Join(predicates, " OR ")+`) ORDER BY kind,id`, args...)
 	if err != nil {
 		return result, err
 	}
@@ -367,6 +453,18 @@ func (s *Store) Revoke(ctx context.Context, hash string, now time.Time) error {
 	return nil
 }
 
+// LimitKey names the source that IP bans and per-IP limits count. IPv4 counts
+// per address. IPv6 counts per /64: one subscriber line usually receives a whole
+// /64, so per-address counting could be bypassed by rotating addresses and would
+// grow the limiter tables without bound.
+func LimitKey(ip netip.Addr) string {
+	ip = ip.Unmap()
+	if ip.Is4() {
+		return ip.String()
+	}
+	return netip.PrefixFrom(ip, 64).Masked().String()
+}
+
 func (s *Store) Unban(ctx context.Context, ip string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -427,6 +525,12 @@ func (s *Store) Allow(ctx context.Context, ip string, now time.Time) (bool, time
 }
 
 func (s *Store) Cleanup(ctx context.Context, now time.Time) error {
+	cutoff := now.Add(-365 * 24 * time.Hour).UTC().Format(time.RFC3339)
+	for _, table := range []string{"author_consents", "author_consent_history"} {
+		if _, err := s.db.ExecContext(ctx, `DELETE FROM `+table+` WHERE withdrawn_at IS NOT NULL AND withdrawn_at<=?`, cutoff); err != nil {
+			return fmt.Errorf("author consent cleanup: %w", err)
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM download_grants WHERE expires_ms<=?`, now.UnixMilli()); err != nil {
 		return err
 	}

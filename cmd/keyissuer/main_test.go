@@ -47,3 +47,24 @@ func TestManualOfflineIssue(t *testing.T) {
 		t.Fatal("issuer exposes service")
 	}
 }
+
+func TestAdministratorKeyRequiresExpiry(t *testing.T) {
+	dir := t.TempDir()
+	keys := filepath.Join(dir, "keys")
+	if err := run([]string{"init", "--out", keys, "--audience", "test"}); err != nil {
+		t.Fatal(err)
+	}
+	issuer := filepath.Join(keys, "issuer.json")
+	permanent := filepath.Join(dir, "permanent.token")
+	if err := run([]string{"issue", "--issuer", issuer, "--user", "admin", "--admin", "--out", permanent}); err == nil {
+		t.Fatal("permanent administrator key issued")
+	}
+	if _, err := os.Stat(permanent); !os.IsNotExist(err) {
+		t.Fatal("refused administrator key left a token file")
+	}
+	expiring := filepath.Join(dir, "admin.token")
+	expires := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	if err := run([]string{"issue", "--issuer", issuer, "--user", "admin", "--admin", "--expires", expires, "--out", expiring}); err != nil {
+		t.Fatal(err)
+	}
+}

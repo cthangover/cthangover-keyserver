@@ -1,5 +1,5 @@
 ﻿# Local fixture only. Production keys and catalogs are never used.
-param([int]$Port = 18080, [switch]$PrepareOnly)
+param([int]$Port = 18080, [switch]$PrepareOnly, [string]$DataRoot = 'local-dev')
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 try {
@@ -10,8 +10,8 @@ try {
     }
     $server = (Resolve-Path 'bin/keyserver.exe').Path
     $issuer = (Resolve-Path 'bin/keyissuer.exe').Path
-    New-Item -ItemType Directory -Force 'local-dev/private/archives' | Out-Null
-    $root = (Resolve-Path 'local-dev').Path
+    New-Item -ItemType Directory -Force (Join-Path $DataRoot 'private/archives') | Out-Null
+    $root = (Resolve-Path $DataRoot).Path
     Push-Location $root
     try {
         if (-not (Test-Path 'keys')) {
@@ -19,35 +19,45 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "Test key initialization failed: $LASTEXITCODE" }
         }
         if (-not (Test-Path 'local.token')) {
-            & $issuer issue --issuer keys/issuer.json --user local-tester --sections local_test --out local.token
+            & $issuer issue --issuer keys/issuer.json --registry registry.json --user local-tester --sections local_test --out local.token
             if ($LASTEXITCODE -ne 0) { throw "Test token issue failed: $LASTEXITCODE" }
         }
         & $server import --record local.token.record.json
         if ($LASTEXITCODE -ne 0) { throw "Registration import failed: $LASTEXITCODE" }
-        Add-Type -AssemblyName System.IO.Compression
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $archive = Join-Path $root 'private/archives/private-test-v2.zip'
-        if (-not (Test-Path $archive)) {
-            $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
-            try {
-                $entry = $zip.CreateEntry('manifest.json')
-                $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
-                try { $writer.Write('{"id":"private_test_pack","name":"Private catalog test","version":"1.0.0","category":"other","description":"Local private catalog integration fixture"}') }
-                finally { $writer.Dispose() }
-                $entry = $zip.CreateEntry('data/check.txt')
-                $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
-                try { $writer.Write('Private catalog download works.') }
-                finally { $writer.Dispose() }
-            } finally { $zip.Dispose() }
-        }
-        $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
-        $source = @{
-            sections = @(@{ id = 'local_test'; mods = @(@{
-                id = 'private_test_pack'; name = 'Private catalog test'; version = '1.0.0'
-                category = 'other'; description = 'Local private catalog integration fixture'
-                downloads = @(@{ version = '1.0.0'; file_ids = @('private-test-v2') })
-            }); collections = @() })
-            files = @(@{ id = 'private-test-v2'; path = 'private-test-v2.zip'; name = 'private-test-v2.zip'; sha256 = $hash })
+        # Prefer real filesystem mods in the section allowed by the existing local key.
+        $storage = Join-Path $root 'private/mods'
+        New-Item -ItemType Directory -Force $storage | Out-Null
+        $diskMods = @(Get-ChildItem -Path (Join-Path $storage 'local_test/*/*/manifest.json') -File -ErrorAction SilentlyContinue)
+        if ($diskMods.Count -gt 0) {
+            # Replace the old imported demo; indexed filesystem entries are preserved.
+            $source = @{ sections = @(); files = @() }
+            Write-Host "Filesystem catalog: $storage ($($diskMods.Count) local_test releases)"
+        } else {
+            Add-Type -AssemblyName System.IO.Compression
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            $archive = Join-Path $root 'private/archives/private-test-v2.zip'
+            if (-not (Test-Path $archive)) {
+                $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
+                try {
+                    $entry = $zip.CreateEntry('manifest.json')
+                    $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
+                    try { $writer.Write('{"id":"private_test_pack","name":"Private catalog test","version":"1.0.0","category":"other","description":"Local private catalog integration fixture"}') }
+                    finally { $writer.Dispose() }
+                    $entry = $zip.CreateEntry('data/check.txt')
+                    $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
+                    try { $writer.Write('Private catalog download works.') }
+                    finally { $writer.Dispose() }
+                } finally { $zip.Dispose() }
+            }
+            $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+            $source = @{
+                sections = @(@{ id = 'local_test'; mods = @(@{
+                    id = 'private_test_pack'; name = 'Private catalog test'; version = '1.0.0'
+                    category = 'other'; description = 'Local private catalog integration fixture'
+                    downloads = @(@{ version = '1.0.0'; file_ids = @('private-test-v2') })
+                }); collections = @() })
+                files = @(@{ id = 'private-test-v2'; path = 'private-test-v2.zip'; name = 'private-test-v2.zip'; sha256 = $hash })
+            }
         }
         $utf8 = New-Object Text.UTF8Encoding($false)
         [IO.File]::WriteAllText((Join-Path $root 'catalog-source.json'), ($source | ConvertTo-Json -Depth 12), $utf8)
@@ -63,7 +73,7 @@ try {
         Write-Host "Game config example: $(Join-Path $root 'game-config.example.json')"
         if (-not $PrepareOnly) {
             Write-Host 'Local HTTP server; stop with Ctrl+C. Output is also saved to local-dev/server.log.'
-            & cmd.exe /d /s /c "`"$server`" serve --listen 127.0.0.1:$Port --public-base-url http://127.0.0.1:$Port --insecure-local-http 2>&1" | ForEach-Object {
+            & cmd.exe /d /s /c "`"$server`" serve --storage-root private/mods --files-root private/archives --listen 127.0.0.1:$Port --public-base-url http://127.0.0.1:$Port --insecure-local-http 2>&1" | ForEach-Object {
                 $line = $_.ToString()
                 [IO.File]::AppendAllText((Join-Path $root 'server.log'), $line + [Environment]::NewLine, $utf8)
                 Write-Host $line

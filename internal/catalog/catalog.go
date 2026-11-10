@@ -17,6 +17,11 @@ import (
 	"cthangover/keyserver/internal/ticket"
 )
 
+// MaxArchiveBytes limits one mod archive everywhere it enters the server: local
+// import, author upload and storage-root snapshots. The client reads the same
+// value from GET /v1/publishing before packaging.
+const MaxArchiveBytes int64 = 200 << 20
+
 type Section struct {
 	ID          string            `json:"id"`
 	Mods        []json.RawMessage `json:"mods"`
@@ -34,8 +39,9 @@ type File struct {
 	Size   int64  `json:"-"`
 }
 type Bundle struct {
-	Entries []Entry
-	Files   []File
+	Entries  []Entry
+	Files    []File
+	Sections []string
 }
 type Entry struct {
 	Section, Kind, ID string
@@ -140,7 +146,11 @@ func Parse(raw []byte) (Bundle, error) {
 	if len(source.Sections) > 1000 || len(entries) > 20000 || len(source.Files) > 10000 {
 		return Bundle{}, errors.New("catalog source exceeds configured limits")
 	}
-	return Bundle{entries, source.Files}, nil
+	sectionIDs := make([]string, 0, len(source.Sections))
+	for _, section := range source.Sections {
+		sectionIDs = append(sectionIDs, section.ID)
+	}
+	return Bundle{Entries: entries, Files: source.Files, Sections: sectionIDs}, nil
 }
 
 // VerifyFiles runs only during the owner's local import, not per download.
@@ -166,6 +176,10 @@ func VerifyFiles(rootPath string, bundle *Bundle) error {
 		if !stat.Mode().IsRegular() {
 			file.Close()
 			return errors.New("archive must be a regular file")
+		}
+		if stat.Size() > MaxArchiveBytes {
+			file.Close()
+			return fmt.Errorf("archive exceeds 200 MiB: %s", f.ID)
 		}
 		h := sha256.New()
 		size, err := io.Copy(h, file)

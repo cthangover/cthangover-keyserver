@@ -1,5 +1,5 @@
 [Unit]
-Description=Cthangover private mod catalog and download server
+Description=Cthangover private mod catalog, publishing and download server
 After=network.target
 
 [Service]
@@ -11,7 +11,7 @@ StateDirectory=cthangover-keyserver
 StateDirectoryMode=0700
 UMask=0077
 # Replace mods.example.com with the same public origin used in nginx and the game.
-ExecStart=/opt/cthangover-keyserver/keyserver serve --db /var/lib/cthangover-keyserver/keys.db --keys /etc/cthangover-keyserver/server.json --files-root /srv/cthangover-keyserver/archives --listen 127.0.0.1:8080 --public-base-url https://mods.example.com --trusted-proxies 127.0.0.1/32
+ExecStart=/opt/cthangover-keyserver/keyserver serve --db /var/lib/cthangover-keyserver/keys.db --keys /etc/cthangover-keyserver/server.json --files-root /srv/cthangover-keyserver/archives --storage-root /srv/cthangover-keyserver/mods --listen 127.0.0.1:8080 --public-base-url https://mods.example.com --trusted-proxies 127.0.0.1/32 -author-consent-version 2026-11-09 -author-consent-url https://cthangover.ru/consent-author.html
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15
@@ -27,7 +27,9 @@ RestrictSUIDSGID=true
 LockPersonality=true
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-# StateDirectory remains writable; archives, keys and binaries remain read-only.
+# Precreate archives/uploads, archives/snapshots and mods owned by the service user. Only author uploads and
+# StateDirectory are writable; imported archives, keys and binaries stay read-only.
+ReadWritePaths=/srv/cthangover-keyserver/archives/uploads /srv/cthangover-keyserver/archives/snapshots /srv/cthangover-keyserver/mods
 ReadOnlyPaths=/etc/cthangover-keyserver /srv/cthangover-keyserver/archives
 
 [Install]

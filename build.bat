@@ -1,8 +1,8 @@
 @echo off
 setlocal EnableExtensions
 cd /d "%~dp0"
-set "KEYSERVER_GO=%~dp0..\tools\go\windows-amd64\1.26.10\go\bin\go.exe"
-if not exist "%KEYSERVER_GO%" set "KEYSERVER_GO=go"
+rem Go from PATH; set KEYSERVER_GO to use another go.exe.
+if not defined KEYSERVER_GO set "KEYSERVER_GO=go"
 set "GOTOOLCHAIN=local"
 set "CGO_ENABLED=0"
 if not exist bin mkdir bin

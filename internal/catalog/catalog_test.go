@@ -40,3 +40,20 @@ func TestFileTraversalAndHashMismatch(t *testing.T) {
 		t.Fatal("incorrect archive hash accepted")
 	}
 }
+
+func TestImportedArchiveSizeLimit(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "big.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Sparse file: the size check runs before any byte is hashed.
+	if err = f.Truncate(MaxArchiveBytes + 1); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	bundle := Bundle{Files: []File{{ID: "big", Path: "big.zip", Name: "big.zip", SHA256: strings.Repeat("0", 64)}}}
+	if err = VerifyFiles(dir, &bundle); err == nil || !strings.Contains(err.Error(), "200 MiB") {
+		t.Fatalf("oversized archive accepted: %v", err)
+	}
+}
