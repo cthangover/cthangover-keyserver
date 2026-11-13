@@ -31,7 +31,7 @@ func TestAuthorConsentMigrationReceiptsAndRetention(t *testing.T) {
 	}
 	defer func() { s.Close() }()
 	var version int
-	if err = s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 6 {
+	if err = s.db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 7 {
 		t.Fatal(version, err)
 	}
 	now := time.Date(2026, 11, 9, 14, 15, 16, 0, time.FixedZone("test", 2*60*60))

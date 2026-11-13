@@ -21,7 +21,7 @@ type authorNameQuery interface {
 // owners (administrative imports) also reserve their displayed names. The
 // check is global: a hidden section must not permit name impersonation.
 func checkAuthorName(ctx context.Context, q authorNameQuery, authorID, name string) error {
-	rows, err := q.QueryContext(ctx, `SELECT e.data FROM catalog_entries e LEFT JOIN mod_owners o ON o.id=e.id WHERE e.kind='mod' AND COALESCE(o.author_id,'')<>?`, authorID)
+	rows, err := q.QueryContext(ctx, `SELECT e.data FROM catalog_entries e LEFT JOIN mod_owners o ON o.id=e.id LEFT JOIN collection_owners c ON c.id=e.id WHERE COALESCE(CASE WHEN e.kind='mod' THEN o.author_id ELSE c.author_id END,'')<>?`, authorID)
 	if err != nil {
 		return err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"cthangover/keyserver/internal/ticket"
@@ -13,10 +14,10 @@ import (
 // at uploads/<FileID>.archive and the received offset is that file's length, so
 // neither a dropped connection nor a server restart loses what reached the disk.
 type Upload struct {
-	ID, AuthorID, TokenHash, Section, ModID, Version string
-	Entry                                            []byte
-	FileID, Extension, SHA256                        string
-	Size                                             int64
+	ID, AuthorID, TokenHash, Section, ModID, Version, Kind string
+	Entry                                                  []byte
+	FileID, Extension, SHA256                              string
+	Size                                                   int64
 	// Result is the stored 201 response once committed; a repeated completion
 	// after a lost response returns it instead of publishing twice.
 	Result []byte
@@ -36,14 +37,20 @@ var ErrUploadNotFound = errors.New("upload session not found")
 // (section, mod, version, hash and size), or creates u. The file IDs of dropped
 // sessions are returned so the caller removes their bytes.
 func (s *Store) OpenUpload(ctx context.Context, u Upload, now time.Time) (Upload, []string, error) {
+	if u.Kind == "" {
+		u.Kind = "mod"
+	}
+	if ownerTable(u.Kind) == "" {
+		return Upload{}, nil, ErrOwnership
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return Upload{}, nil, err
 	}
 	defer tx.Rollback()
 	var id, fileID string
-	err = tx.QueryRowContext(ctx, `SELECT id,file_id FROM upload_sessions WHERE author_id=? AND section=? AND mod_id=? AND version=? AND sha256=? AND size=? AND extension=? AND result IS NULL`,
-		u.AuthorID, u.Section, u.ModID, u.Version, u.SHA256, u.Size, u.Extension).Scan(&id, &fileID)
+	err = tx.QueryRowContext(ctx, `SELECT id,file_id FROM upload_sessions WHERE author_id=? AND section=? AND mod_id=? AND version=? AND sha256=? AND size=? AND extension=? AND kind=? AND result IS NULL`,
+		u.AuthorID, u.Section, u.ModID, u.Version, u.SHA256, u.Size, u.Extension, u.Kind).Scan(&id, &fileID)
 	if err == nil {
 		u.ID, u.FileID = id, fileID
 		if _, err = tx.ExecContext(ctx, `UPDATE upload_sessions SET token_hash=?,entry=?,updated_ms=? WHERE id=?`, u.TokenHash, u.Entry, now.UnixMilli(), id); err != nil {
@@ -74,8 +81,8 @@ func (s *Store) OpenUpload(ctx context.Context, u Upload, now time.Time) (Upload
 			return Upload{}, nil, err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO upload_sessions(id,author_id,token_hash,section,mod_id,version,entry,file_id,extension,sha256,size,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		u.ID, u.AuthorID, u.TokenHash, u.Section, u.ModID, u.Version, u.Entry, u.FileID, u.Extension, u.SHA256, u.Size, now.UnixMilli()); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO upload_sessions(id,author_id,token_hash,section,mod_id,version,entry,file_id,extension,sha256,size,updated_ms,kind) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		u.ID, u.AuthorID, u.TokenHash, u.Section, u.ModID, u.Version, u.Entry, u.FileID, u.Extension, u.SHA256, u.Size, now.UnixMilli(), u.Kind); err != nil {
 		return Upload{}, nil, err
 	}
 	return u, droppedFiles, tx.Commit()
@@ -84,8 +91,8 @@ func (s *Store) OpenUpload(ctx context.Context, u Upload, now time.Time) (Upload
 // Upload returns the session only to the author who opened it.
 func (s *Store) Upload(ctx context.Context, id, authorID string) (Upload, bool, error) {
 	u := Upload{ID: id}
-	err := s.db.QueryRowContext(ctx, `SELECT author_id,token_hash,section,mod_id,version,entry,file_id,extension,sha256,size,result FROM upload_sessions WHERE id=? AND author_id=?`, id, authorID).
-		Scan(&u.AuthorID, &u.TokenHash, &u.Section, &u.ModID, &u.Version, &u.Entry, &u.FileID, &u.Extension, &u.SHA256, &u.Size, &u.Result)
+	err := s.db.QueryRowContext(ctx, `SELECT author_id,token_hash,section,mod_id,version,entry,file_id,extension,sha256,size,result,kind FROM upload_sessions WHERE id=? AND author_id=?`, id, authorID).
+		Scan(&u.AuthorID, &u.TokenHash, &u.Section, &u.ModID, &u.Version, &u.Entry, &u.FileID, &u.Extension, &u.SHA256, &u.Size, &u.Result, &u.Kind)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Upload{}, false, nil
 	}
@@ -137,6 +144,15 @@ func (s *Store) ExpireUploads(ctx context.Context, now time.Time) ([]string, err
 // could never be committed before the author spends hours sending 200 MiB;
 // Publish repeats every check under the write lock.
 func (s *Store) CheckPublish(ctx context.Context, claims ticket.Claims, tokenHash, section, id string, now time.Time) error {
+	return s.CheckPublishEntity(ctx, "mod", claims, tokenHash, section, id, now)
+}
+
+// CheckPublishEntity checks the quota and ownership of the selected entity kind.
+func (s *Store) CheckPublishEntity(ctx context.Context, kind string, claims ticket.Claims, tokenHash, section, id string, now time.Time) error {
+	table := ownerTable(kind)
+	if table == "" {
+		return ErrOwnership
+	}
 	if claims.AuthorID == "" || !claims.Valid(now, claims.Audience) {
 		return ErrRevoked
 	}
@@ -151,7 +167,7 @@ func (s *Store) CheckPublish(ctx context.Context, claims ticket.Claims, tokenHas
 		return ErrRevoked
 	}
 	var owner string
-	err := s.db.QueryRowContext(ctx, `SELECT author_id FROM mod_owners WHERE id=?`, id).Scan(&owner)
+	err := s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT author_id FROM %s WHERE id=?`, table), id).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		if err = checkAuthorName(ctx, s.db, claims.AuthorID, claims.User); err != nil {
 			return err
@@ -160,7 +176,7 @@ func (s *Store) CheckPublish(ctx context.Context, claims ticket.Claims, tokenHas
 			return nil
 		}
 		var owned int
-		if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM mod_owners WHERE author_id=?`, claims.AuthorID).Scan(&owned); err != nil {
+		if err = s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE author_id=?`, table), claims.AuthorID).Scan(&owned); err != nil {
 			return err
 		}
 		if owned >= MaxModsPerAuthor {
@@ -184,7 +200,7 @@ func (s *Store) CheckPublish(ctx context.Context, claims ticket.Claims, tokenHas
 		return ErrOwnership
 	}
 	var here, anywhere int
-	if err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FILTER (WHERE section=?),COUNT(*) FROM catalog_entries WHERE kind='mod' AND id=?`, section, id).Scan(&here, &anywhere); err != nil {
+	if err = s.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FILTER (WHERE section=?),COUNT(*) FROM catalog_entries WHERE kind='%s' AND id=?`, kind), section, id).Scan(&here, &anywhere); err != nil {
 		return err
 	}
 	if here == 0 && anywhere != 0 {

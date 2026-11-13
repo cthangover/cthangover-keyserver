@@ -59,7 +59,7 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if schemaVersion > 6 {
+	if schemaVersion > 7 {
 		db.Close()
 		return nil, errors.New("database schema is newer than this server")
 	}
@@ -123,10 +123,36 @@ CREATE TABLE IF NOT EXISTS author_consent_history (
  id INTEGER PRIMARY KEY, author_id TEXT NOT NULL, version TEXT NOT NULL,
  author_name TEXT NOT NULL, accepted_at TEXT NOT NULL, withdrawn_at TEXT NOT NULL
 );
-PRAGMA user_version=6;`)
+CREATE TABLE IF NOT EXISTS collection_owners (id TEXT PRIMARY KEY, author_id TEXT NOT NULL);
+INSERT OR IGNORE INTO collection_owners(id,author_id) SELECT DISTINCT id,'' FROM catalog_entries WHERE kind='collection';
+`)
 	if err != nil {
 		db.Close()
 		return nil, err
+	}
+	if schemaVersion < 7 {
+		tx, migrationErr := db.Begin()
+		if migrationErr != nil {
+			db.Close()
+			return nil, migrationErr
+		}
+		var columns int
+		migrationErr = tx.QueryRow("SELECT COUNT(*) FROM pragma_table_info('upload_sessions') WHERE name='kind'").Scan(&columns)
+		if migrationErr == nil && columns == 0 {
+			_, migrationErr = tx.Exec("ALTER TABLE upload_sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'mod'")
+		}
+		if migrationErr == nil {
+			_, migrationErr = tx.Exec("PRAGMA user_version=7")
+		}
+		if migrationErr == nil {
+			migrationErr = tx.Commit()
+		} else {
+			_ = tx.Rollback()
+		}
+		if migrationErr != nil {
+			db.Close()
+			return nil, migrationErr
+		}
 	}
 	return s, nil
 }
@@ -169,25 +195,26 @@ func (s *Store) ReplaceCatalog(ctx context.Context, bundle catalog.Bundle) error
 	// Author uploads survive administrative refreshes. Imported IDs are reserved
 	// even after removal, so another publisher cannot claim a legacy mod.
 	for _, e := range bundle.Entries {
-		if e.Kind != "mod" {
+		table := ownerTable(e.Kind)
+		if table == "" {
 			continue
 		}
 		var owner string
-		err = tx.QueryRowContext(ctx, `SELECT author_id FROM mod_owners WHERE id=?`, e.ID).Scan(&owner)
+		err = tx.QueryRowContext(ctx, `SELECT author_id FROM `+table+` WHERE id=?`, e.ID).Scan(&owner)
 		if err == nil && owner != "" {
 			return errors.New("catalog import conflicts with an author-owned mod")
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO mod_owners(id,author_id) VALUES(?,'')`, e.ID); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO `+table+`(id,author_id) VALUES(?,'')`, e.ID); err != nil {
 			return err
 		}
 	}
 	// The import replaces only what it manages: author uploads and mods indexed
 	// from storage-root stay. The scanner skips unchanged folders by fingerprint,
 	// so a deleted storage entry would otherwise never come back.
-	if _, err = tx.ExecContext(ctx, `DELETE FROM catalog_entries WHERE (kind<>'mod' OR id NOT IN (SELECT id FROM mod_owners WHERE author_id<>''))
+	if _, err = tx.ExecContext(ctx, `DELETE FROM catalog_entries WHERE NOT ((kind='mod' AND id IN (SELECT id FROM mod_owners WHERE author_id<>'')) OR (kind='collection' AND id IN (SELECT id FROM collection_owners WHERE author_id<>'')))
  AND NOT (kind='mod' AND EXISTS (SELECT 1 FROM repository_entries r WHERE r.section=catalog_entries.section AND r.id=catalog_entries.id))`); err != nil {
 		return err
 	}

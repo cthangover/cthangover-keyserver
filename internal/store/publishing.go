@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"cthangover/keyserver/internal/catalog"
@@ -49,6 +50,15 @@ func (s *Store) AssignAuthor(ctx context.Context, id, authorID string) error {
 // The upload session is marked committed (result) in the same transaction, so
 // a completion retried after a lost response cannot publish twice.
 func (s *Store) Publish(ctx context.Context, claims ticket.Claims, tokenHash, section, id string, data []byte, file catalog.File, uploadID string, result []byte, now time.Time, consentVersion ...string) error {
+	return s.PublishEntity(ctx, "mod", claims, tokenHash, section, id, data, file, uploadID, result, now, consentVersion...)
+}
+
+// PublishEntity commits an independently owned mod or collection release.
+func (s *Store) PublishEntity(ctx context.Context, kind string, claims ticket.Claims, tokenHash, section, id string, data []byte, file catalog.File, uploadID string, result []byte, now time.Time, consentVersion ...string) error {
+	table := ownerTable(kind)
+	if table == "" {
+		return ErrOwnership
+	}
 	if claims.AuthorID == "" || !claims.Valid(now, claims.Audience) {
 		return ErrRevoked
 	}
@@ -62,7 +72,7 @@ func (s *Store) Publish(ctx context.Context, claims ticket.Claims, tokenHash, se
 	defer tx.Rollback()
 	// The INSERT is the first statement so the transaction holds the write
 	// lock before the quota count: concurrent first uploads cannot overshoot.
-	claimed, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO mod_owners(id,author_id) VALUES(?,?)`, id, claims.AuthorID)
+	claimed, err := tx.ExecContext(ctx, fmt.Sprintf(`INSERT OR IGNORE INTO %s(id,author_id) VALUES(?,?)`, table), id, claims.AuthorID)
 	if err != nil {
 		return err
 	}
@@ -72,7 +82,7 @@ func (s *Store) Publish(ctx context.Context, claims ticket.Claims, tokenHash, se
 	}
 	if inserted == 1 && !claims.Admin {
 		var owned int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM mod_owners WHERE author_id=?`, claims.AuthorID).Scan(&owned); err != nil {
+		if err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM %s WHERE author_id=?`, table), claims.AuthorID).Scan(&owned); err != nil {
 			return err
 		}
 		if owned > MaxModsPerAuthor {
@@ -92,7 +102,7 @@ func (s *Store) Publish(ctx context.Context, claims ticket.Claims, tokenHash, se
 		}
 	}
 	var owner string
-	if err = tx.QueryRowContext(ctx, `SELECT author_id FROM mod_owners WHERE id=?`, id).Scan(&owner); err != nil {
+	if err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT author_id FROM %s WHERE id=?`, table), id).Scan(&owner); err != nil {
 		return err
 	}
 	if owner != claims.AuthorID && !claims.Admin {
@@ -104,17 +114,17 @@ func (s *Store) Publish(ctx context.Context, claims ticket.Claims, tokenHash, se
 		}
 	}
 	var previous []byte
-	err = tx.QueryRowContext(ctx, `SELECT data FROM catalog_entries WHERE kind='mod' AND id=? AND section=?`, id, section).Scan(&previous)
+	err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT data FROM catalog_entries WHERE kind='%s' AND id=? AND section=?`, kind), id, section).Scan(&previous)
 	if errors.Is(err, sql.ErrNoRows) {
 		var elsewhere int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM catalog_entries WHERE kind='mod' AND id=?`, id).Scan(&elsewhere); err != nil {
+		if err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT COUNT(*) FROM catalog_entries WHERE kind='%s' AND id=?`, kind), id).Scan(&elsewhere); err != nil {
 			return err
 		}
 		if elsewhere != 0 {
 			if !claims.Admin {
 				return ErrOwnership
 			}
-			if err = tx.QueryRowContext(ctx, `SELECT data FROM catalog_entries WHERE kind='mod' AND id=? ORDER BY section LIMIT 1`, id).Scan(&previous); err != nil {
+			if err = tx.QueryRowContext(ctx, fmt.Sprintf(`SELECT data FROM catalog_entries WHERE kind='%s' AND id=? ORDER BY section LIMIT 1`, kind), id).Scan(&previous); err != nil {
 				return err
 			}
 		}
@@ -187,10 +197,10 @@ func (s *Store) Publish(ctx context.Context, claims ticket.Claims, tokenHash, se
 	}
 	// Copies imported into several sections remain identical, as required by
 	// catalog.Parse. An update never adds visibility in a new section.
-	if _, err = tx.ExecContext(ctx, `UPDATE catalog_entries SET data=? WHERE kind='mod' AND id=?`, data, id); err != nil {
+	if _, err = tx.ExecContext(ctx, fmt.Sprintf(`UPDATE catalog_entries SET data=? WHERE kind='%s' AND id=?`, kind), data, id); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_entries(section,kind,id,data) VALUES(?,'mod',?,?) ON CONFLICT(section,kind,id) DO UPDATE SET data=excluded.data`, section, id, data); err != nil {
+	if _, err = tx.ExecContext(ctx, fmt.Sprintf(`INSERT INTO catalog_entries(section,kind,id,data) VALUES(?,'%s',?,?) ON CONFLICT(section,kind,id) DO UPDATE SET data=excluded.data`, kind), section, id, data); err != nil {
 		return err
 	}
 	marked, err := tx.ExecContext(ctx, `UPDATE upload_sessions SET result=? WHERE id=? AND result IS NULL`, result, uploadID)
@@ -201,4 +211,15 @@ func (s *Store) Publish(ctx context.Context, claims ticket.Claims, tokenHash, se
 		return errors.Join(err, ErrUploadNotFound)
 	}
 	return tx.Commit()
+}
+
+// ownerTable only returns fixed SQL identifiers.
+func ownerTable(kind string) string {
+	switch kind {
+	case "mod":
+		return "mod_owners"
+	case "collection":
+		return "collection_owners"
+	}
+	return ""
 }

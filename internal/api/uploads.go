@@ -133,6 +133,7 @@ func (h *Handler) countRefusal(w http.ResponseWriter, ctx context.Context, sourc
 func (h *Handler) openUpload(w http.ResponseWriter, r *http.Request, ctx context.Context, claims ticket.Claims, tokenHash string, now time.Time) {
 	var request struct {
 		Section  string          `json:"section"`
+		Kind     string          `json:"kind"`
 		FileName string          `json:"file_name"`
 		Size     int64           `json:"size"`
 		Entry    json.RawMessage `json:"entry"`
@@ -153,7 +154,17 @@ func (h *Handler) openUpload(w http.ResponseWriter, r *http.Request, ctx context
 	}
 	// Checked before any archive byte is sent: only known fields of the right
 	// type reach the players of the section.
-	if err = catalog.CheckAuthorEntry(entry); err != nil {
+	if request.Kind == "" {
+		request.Kind = "mod"
+	}
+	check := catalog.CheckAuthorEntry
+	if request.Kind == "collection" {
+		check = catalog.CheckAuthorCollection
+	} else if request.Kind != "mod" {
+		respond(w, 400, map[string]string{"error": "invalid_kind"})
+		return
+	}
+	if err = check(entry); err != nil {
 		respond(w, 400, map[string]string{"error": "invalid_entry", "detail": err.Error()})
 		return
 	}
@@ -177,11 +188,15 @@ func (h *Handler) openUpload(w http.ResponseWriter, r *http.Request, ctx context
 		respond(w, 400, map[string]string{"error": "invalid_upload"})
 		return
 	}
-	if request.Size > maxUploadBytes {
-		respond(w, 413, map[string]any{"error": "archive_too_large", "max_archive_bytes": maxUploadBytes})
+	limit := int64(maxUploadBytes)
+	if request.Kind == "collection" {
+		limit = catalog.MaxCollectionBytes
+	}
+	if request.Size > limit {
+		respond(w, 413, map[string]any{"error": "archive_too_large", "max_archive_bytes": limit})
 		return
 	}
-	if err = h.Store.CheckPublish(ctx, claims, tokenHash, request.Section, id, now); err != nil {
+	if err = h.Store.CheckPublishEntity(ctx, request.Kind, claims, tokenHash, request.Section, id, now); err != nil {
 		publishError(w, err)
 		return
 	}
@@ -202,7 +217,7 @@ func (h *Handler) openUpload(w http.ResponseWriter, r *http.Request, ctx context
 	}
 	u, dropped, err := h.Store.OpenUpload(ctx, store.Upload{
 		ID: base64.RawURLEncoding.EncodeToString(secret), AuthorID: claims.AuthorID, TokenHash: tokenHash,
-		Section: request.Section, ModID: id, Version: version, Entry: stored,
+		Section: request.Section, Kind: request.Kind, ModID: id, Version: version, Entry: stored,
 		FileID: "upload-" + hex.EncodeToString(nonce), Extension: extension, SHA256: strings.ToLower(expectedHash), Size: request.Size,
 	}, now)
 	if err != nil {
@@ -375,6 +390,20 @@ func (h *Handler) completeUpload(w http.ResponseWriter, r *http.Request, claims 
 		finish(400, map[string]any{"error": "invalid_entry"})
 		return
 	}
+	if u.Kind == "collection" {
+		archive, openErr := h.Files.Open(uploadPath(u.FileID))
+		if openErr != nil {
+			finish(503, map[string]any{"error": "unavailable"})
+			return
+		}
+		validationErr := catalog.CheckCollectionArchive(archive, u.Size, entry)
+		archive.Close()
+		if validationErr != nil {
+			discard()
+			finish(400, map[string]any{"error": "invalid_collection_package"})
+			return
+		}
+	}
 	downloads[0]["file_ids"], _ = json.Marshal([]string{u.FileID})
 	delete(downloads[0], "urls")
 	downloads[0]["archive_sha256"], _ = json.Marshal(actualHash)
@@ -394,7 +423,7 @@ func (h *Handler) completeUpload(w http.ResponseWriter, r *http.Request, claims 
 	result, _ := json.Marshal(answer)
 	storedFile := catalog.File{ID: u.FileID, Path: uploadPath(u.FileID), Name: u.ModID + u.Extension, SHA256: actualHash, Size: size}
 	// Publish rechecks revocation, ownership and the mod limit under the write lock.
-	if err = h.Store.Publish(ctx, claims, tokenHash, u.Section, u.ModID, raw, storedFile, u.ID, result, h.Now(), h.AuthorConsentVersion); err != nil {
+	if err = h.Store.PublishEntity(ctx, u.Kind, claims, tokenHash, u.Section, u.ModID, raw, storedFile, u.ID, result, h.Now(), h.AuthorConsentVersion); err != nil {
 		if errors.Is(err, store.ErrAuthorName) || errors.Is(err, store.ErrOwnership) || errors.Is(err, store.ErrModLimit) || errors.Is(err, store.ErrRevoked) {
 			discard()
 		}
@@ -403,7 +432,7 @@ func (h *Handler) completeUpload(w http.ResponseWriter, r *http.Request, claims 
 	}
 	if h.Repository != nil {
 		mirrorCtx, mirrorCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
-		mirrorErr := h.Repository.Publish(mirrorCtx, u.Section, u.ModID, u.Version, storedFile, raw)
+		mirrorErr := h.Repository.PublishEntity(mirrorCtx, u.Kind, u.Section, u.ModID, u.Version, storedFile, raw)
 		mirrorCancel()
 		answer["storage_saved"] = mirrorErr == nil
 		if mirrorErr != nil {

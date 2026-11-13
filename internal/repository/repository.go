@@ -333,6 +333,14 @@ func (r *Repository) CreateSection(id string) error {
 // sees rejected uploads. An immutable archive is written first; its small sidecar
 // is atomically replaced last, so it is the version's filesystem commit point.
 func (r *Repository) Publish(ctx context.Context, section, id, version string, file catalog.File, data []byte) error {
+	return r.PublishEntity(ctx, "mod", section, id, version, file, data)
+}
+
+// PublishEntity atomically mirrors a collection separately from mod inventory.
+func (r *Repository) PublishEntity(ctx context.Context, kind, section, id, version string, file catalog.File, data []byte) error {
+	if kind != "mod" && kind != "collection" {
+		return errors.New("invalid entity kind")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !storageName(section) || !storageName(id) || !validVersion(version) {
@@ -347,7 +355,11 @@ func (r *Repository) Publish(ctx context.Context, section, id, version string, f
 	if err != nil {
 		return err
 	}
-	for _, raw := range current.Mods {
+	entries := current.Mods
+	if kind == "collection" {
+		entries = current.Collections
+	}
+	for _, raw := range entries {
 		var entry map[string]json.RawMessage
 		if json.Unmarshal(raw, &entry) != nil {
 			continue
@@ -365,8 +377,12 @@ func (r *Repository) Publish(ctx context.Context, section, id, version string, f
 			break
 		}
 	}
-	directory := section + "/" + id + "/" + version
-	for _, path := range []string{section, section + "/" + id, directory} {
+	base := section
+	if kind == "collection" {
+		base += "/.collections"
+	}
+	directory := base + "/" + id + "/" + version
+	for _, path := range []string{section, base, base + "/" + id, directory} {
 		if err = r.source.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
 			return err
 		}

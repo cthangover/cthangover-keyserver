@@ -203,3 +203,23 @@ With the service stopped, run `keyserver withdraw-author-consent --db data/keys.
 unpublish mods: this server currently has no unpublish command. The operator must
 handle removal separately, including storage indexing and issued download grants;
 withdrawal alone is not a complete response to a removal request.
+
+### Collection publishing
+
+The game can publish local and built-in collections from the gallery or scheme
+editor using the mod publishing form. Destinations show their name and full URL;
+multiple eligible catalogs require a choice unless this entity has a previous
+successful destination. Reader keys are excluded. Author consent is verified by
+the selected server. Dependency warnings are advisory.
+
+`/v1/uploads` accepts `kind: "collection"` beside `"mod"` (the default).
+Collection ZIPs contain only `collection.json`, its cover and `locale/`, limited
+to 16 MiB compressed / 64 MiB expanded. Mods remain separate downloads. Typed
+metadata and package paths are checked; external author cover URLs are rejected.
+Ownership and the 100-ID quota are separate for collections and mods, including
+identical IDs; nickname uniqueness remains global. Releases retain version
+history and resumable/idempotent upload behavior. SQLite migrates to schema 7.
+The catalog returns collection download grants; the client verifies hashes and
+installs presentation files with the document. Administrative catalog imports
+remain supported. See [the client contract](docs/mod-manager.md) and
+[the manual](docs/manual.md#авторские-коллекции).
