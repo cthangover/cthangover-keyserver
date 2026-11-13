@@ -379,11 +379,11 @@ func TestPublishingProtocolAndLegacyAccess(t *testing.T) {
 
 // Author entries reach every player of the section: icon URLs (a tracking
 // pixel for player IPs) and mistyped fields (they break catalog parsing in the
-// game for everyone) are refused before any archive byte is sent.
+// game) are refused before any archive byte is sent.
 func TestAuthorEntryFieldsAreWhitelisted(t *testing.T) {
 	h, issuer, _ := publishingFixture(t)
 	token, _ := publishingToken(t, h, issuer, "Author", "author-001", "story")
-	for _, extra := range []string{`"icon_url":"https://tracker.example/p.png"`, `"tags":"x"`, `"category":"Weapons"`} {
+	for _, extra := range []string{`"icon_url":"https://tracker.example/p.png"`, `"tags":"x"`, `"categories":["line\nfeed"]`, `"categories":[false]`, `"categories":"weapons"`} {
 		var entry map[string]json.RawMessage
 		_ = json.Unmarshal(uploadEntry("tracked", "1", "x"), &entry)
 		var field map[string]json.RawMessage
@@ -396,5 +396,20 @@ func TestAuthorEntryFieldsAreWhitelisted(t *testing.T) {
 		if w.Code != 400 || !strings.Contains(w.Body.String(), `"invalid_entry"`) {
 			t.Fatal(extra, w.Code, w.Body.String())
 		}
+	}
+}
+
+func TestAuthorCustomCategoryIsAccepted(t *testing.T) {
+	h, issuer, _ := publishingFixture(t)
+	token, _ := publishingToken(t, h, issuer, "Author", "author-001", "story")
+	var entry map[string]json.RawMessage
+	if err := json.Unmarshal(uploadEntry("weapon_mod", "1", "x"), &entry); err != nil {
+		t.Fatal(err)
+	}
+	entry["categories"] = json.RawMessage(`["RPG","Weap ons! 世界"]`)
+	body, _ := json.Marshal(map[string]any{"section": "story", "file_name": "m.zip", "size": 1, "entry": entry})
+	w := uploadCall(h, "192.0.2.1:1", token, "POST", "/v1/uploads", bytes.NewReader(body), -1)
+	if w.Code != 201 {
+		t.Fatal(w.Code, w.Body.String())
 	}
 }

@@ -223,3 +223,78 @@ func TestReadyZipAndEmptySectionRemoval(t *testing.T) {
 		}
 	}
 }
+
+func TestReleaseCategoriesFromManifest(t *testing.T) {
+	for _, categories := range []string{`["RPG","Weap ons! 世界"]`, `"weapons"`, `[true]`, `[null]`, `["line\nfeed"]`} {
+		t.Run(categories, func(t *testing.T) {
+			r, s, source, _ := fixture(t)
+			directory := filepath.Join(source, "rpg_story", "my_mod", "1.0.0")
+			put(t, filepath.Join(directory, "manifest.json"), `{"id":"my_mod","version":"1.0.0","categories":`+categories+`}`)
+			if err := r.Scan(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			scanErr := r.Scan(context.Background())
+			if categories == `["RPG","Weap ons! 世界"]` && scanErr != nil {
+				t.Fatal(scanErr)
+			}
+			if categories != `["RPG","Weap ons! 世界"]` && (scanErr == nil || !strings.Contains(scanErr.Error(), "manifest.json: categories")) {
+				t.Fatalf("missing manifest categories diagnostic: %v", scanErr)
+			}
+			result, err := s.Catalog(context.Background(), []string{"rpg_*"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if categories == `["RPG","Weap ons! 世界"]` {
+				if len(result.Mods) != 1 {
+					t.Fatalf("valid release missing: %v", result)
+				}
+				var entry map[string]json.RawMessage
+				if err := json.Unmarshal(result.Mods[0], &entry); err != nil {
+					t.Fatal(err)
+				}
+				if string(entry["categories"]) != categories {
+					t.Fatalf("lost categories: %s", result.Mods[0])
+				}
+			} else if len(result.Mods) != 0 {
+				t.Fatalf("malformed release published: %s", result.Mods[0])
+			}
+		})
+	}
+}
+
+func TestZipManifestCategoryValidationCannotBeHiddenByMetadata(t *testing.T) {
+	r, s, source, _ := fixture(t)
+	directory := filepath.Join(source, "zip_section", "zip_mod", "1")
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.Create(filepath.Join(directory, "package.zip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(file)
+	entry, err := zw.Create("manifest.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = entry.Write([]byte(`{"id":"zip_mod","version":"1","categories":[false]}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err = zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(directory, ".release.json"), `{"categories":["weapons"]}`)
+	if err = r.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err = r.Scan(context.Background()); err == nil || !strings.Contains(err.Error(), "manifest.json: categories") {
+		t.Fatalf("expected archive manifest category error: %v", err)
+	}
+	result, err := s.Catalog(context.Background(), []string{"zip_*"})
+	if err != nil || len(result.Mods) != 0 {
+		t.Fatal("invalid ZIP release published", result, err)
+	}
+}

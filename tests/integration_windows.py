@@ -28,7 +28,7 @@ class PublicCatalog(http.server.BaseHTTPRequestHandler):
         if self.headers.get("Authorization"):
             type(self).leaked_bearer = True
         raw = json.dumps({"catalog": {"version": 1}, "mods": [
-            {"id": "public_test_pack", "name": "Public catalog test", "version": "1.0.0", "category": "other"}
+            {"id": "public_test_pack", "name": "Public catalog test", "version": "1.0.0", "categories": ["other"]}
         ], "collections": []}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -88,7 +88,7 @@ def main():
         cli("keyserver.exe", "import", "--record", "masked.token.record.json")
         disk_mod = fixture / "private/mods/admin_storage/test_storage_pack/1.0.0"
         disk_mod.mkdir(parents=True)
-        (disk_mod / "manifest.json").write_text(json.dumps({"id": "test_storage_pack", "version": "1.0.0", "name": "Filesystem storage test", "category": "other"}), encoding="utf-8")
+        (disk_mod / "manifest.json").write_text(json.dumps({"id": "test_storage_pack", "version": "1.0.0", "name": "Filesystem storage test", "categories": ["other"]}), encoding="utf-8")
         (disk_mod / "content.txt").write_text("Storage discovered automatically.", encoding="utf-8")
         (disk_mod / ".ready").touch()
 

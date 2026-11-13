@@ -110,6 +110,11 @@ func Parse(raw []byte) (Bundle, error) {
 				if err := json.Unmarshal(raw, &object); err != nil || object == nil {
 					return Bundle{}, errors.New("catalog entry must be an object")
 				}
+				if group.kind == "mod" {
+					if err := ValidateCategories(object); err != nil {
+						return Bundle{}, err
+					}
+				}
 				var id string
 				if err := json.Unmarshal(object["id"], &id); err != nil || !ticket.ValidSection(id) {
 					return Bundle{}, errors.New("invalid catalog entry ID")

@@ -57,3 +57,16 @@ func TestImportedArchiveSizeLimit(t *testing.T) {
 		t.Fatalf("oversized archive accepted: %v", err)
 	}
 }
+
+func TestImportedCategoriesUseOpenCodesAndExactTypes(t *testing.T) {
+	for _, field := range []string{`["RPG","Weap ons! 世界"]`, `"weapons"`, `[false]`, `[null]`, `["line\nfeed"]`} {
+		raw := `{"sections":[{"id":"a","mods":[{"id":"mod","categories":` + field + `}]}]}`
+		_, err := Parse([]byte(raw))
+		if field == `["RPG","Weap ons! 世界"]` && err != nil {
+			t.Fatal(err)
+		}
+		if field != `["RPG","Weap ons! 世界"]` && (err == nil || !strings.Contains(err.Error(), "categories")) {
+			t.Fatalf("JSON type/server input limit was not enforced: %s, %v", field, err)
+		}
+	}
+}

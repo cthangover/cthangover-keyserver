@@ -158,9 +158,20 @@ func (r *Repository) buildRelease(ctx context.Context, directory, id, version st
 			return nil, catalog.File{}, errors.New("invalid 7z signature")
 		}
 	}
+	// Validate both inputs independently so an override cannot hide a malformed
+	// package manifest from the release operator.
+	for n, source := range []map[string]json.RawMessage{manifest, metadata} {
+		if err := catalog.ValidateCategories(source); err != nil {
+			label := "manifest.json"
+			if n == 1 {
+				label = ".release.json"
+			}
+			return nil, catalog.File{}, fmt.Errorf("%s: %w", label, err)
+		}
+	}
 	object := map[string]json.RawMessage{}
 	for n, source := range []map[string]json.RawMessage{manifest, metadata} {
-		for _, field := range []string{"id", "version", "name", "author", "author_id", "description", "category", "tags", "locale", "depends", "conflicts_with", "icon_url", "status", "min_game_version", "max_game_version"} {
+		for _, field := range []string{"id", "version", "name", "author", "author_id", "description", "categories", "tags", "locale", "depends", "conflicts_with", "icon_url", "status", "min_game_version", "max_game_version"} {
 			// Ownership is an administrative decision (.owner.json, .release.json
 			// written by the server, assign-author). The package manifest is
 			// written by whoever built the archive and must never claim a mod.

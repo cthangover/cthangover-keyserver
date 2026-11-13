@@ -4,14 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Author uploads are untrusted input that the server hands to every player of
-// the section. The game parses a whole catalog response with typed fields and
-// case-insensitive names, so one entry with a field of the wrong type (for
-// example "tags": "x") or an unknown category would make the entire catalog
-// unreadable for everyone. CheckAuthorEntry therefore accepts only the fields
-// the game knows, with exact names and types.
+// the section. The game consumes typed catalog records, so a JSON type mistake
+// would hide the record. CheckAuthorEntry accepts known fields with exact JSON
+// types; category names themselves are arbitrary authored strings.
 //
 // icon_url is deliberately not accepted from authors: the game fetches it
 // directly, which would let an author log the IP address of every player who
@@ -35,7 +35,7 @@ var authorFields = map[string]fieldKind{
 	"id": textField, "version": textField, "name": textField, "description": textField,
 	"status": textField, "min_game_version": textField, "max_game_version": textField,
 	"tags": textListField, "depends": textListField, "conflicts_with": textListField,
-	"locale": localeField, "category": categoryField, "downloads": downloadsField,
+	"locale": localeField, "categories": categoryField, "downloads": downloadsField,
 	"author": serverField, "author_id": serverField, "source_urls": serverField, "variant_conflict": serverField,
 }
 
@@ -47,11 +47,6 @@ var downloadFields = map[string]fieldKind{
 
 var localeFields = map[string]bool{"lang": true, "name": true, "description": true}
 
-// categories are the names of the game's CategoryType flags. The game reads them
-// case-insensitively and combines several with commas ("Library, Gameplay").
-var categories = []string{"Story", "Characters", "Gameplay", "Visual", "Audio", "UI", "Locale",
-	"Library", "Engine", "Overhaul", "Tools", "Editor", "Debug", "Other"}
-
 // CheckAuthorEntry returns an error naming the first field that the server does
 // not accept from an author.
 func CheckAuthorEntry(entry map[string]json.RawMessage) error {
@@ -59,6 +54,12 @@ func CheckAuthorEntry(entry map[string]json.RawMessage) error {
 		kind, known := authorFields[name]
 		if !known {
 			return fmt.Errorf("field %q is not accepted in author uploads", name)
+		}
+		if kind == categoryField {
+			if err := ValidateCategories(entry); err != nil {
+				return err
+			}
+			continue
 		}
 		if !validField(kind, raw) {
 			return fmt.Errorf("field %q has an unsupported value", name)
@@ -103,16 +104,7 @@ func validField(kind fieldKind, raw json.RawMessage) bool {
 		}
 		return true
 	case categoryField:
-		var s string
-		if json.Unmarshal(raw, &s) != nil || isNull(raw) {
-			return false
-		}
-		for _, part := range strings.Split(s, ",") {
-			if !knownCategory(strings.TrimSpace(part)) {
-				return false
-			}
-		}
-		return true
+		return ValidateCategories(map[string]json.RawMessage{"categories": raw}) == nil
 	case downloadsField:
 		var list []map[string]json.RawMessage
 		if json.Unmarshal(raw, &list) != nil || len(list) != 1 || list[0] == nil {
@@ -131,13 +123,38 @@ func validField(kind fieldKind, raw json.RawMessage) bool {
 	return false
 }
 
-func knownCategory(name string) bool {
-	for _, category := range categories {
-		if strings.EqualFold(name, category) {
-			return true
+// ValidateCategories bounds untrusted JSON input, not the vocabulary authors
+// may use. Every string is a category name, with its authored spelling intact.
+func ValidateCategories(entry map[string]json.RawMessage) error {
+	if _, legacy := entry["category"]; legacy {
+		return fmt.Errorf("category is no longer accepted; use categories (a JSON array of strings)")
+	}
+	raw, exists := entry["categories"]
+	if !exists {
+		return nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil || isNull(raw) {
+		return fmt.Errorf("categories must be a JSON array of strings")
+	}
+	if len(items) > 32 {
+		return fmt.Errorf("categories exceeds the server input limit of 32 strings")
+	}
+	for _, item := range items {
+		var name string
+		if json.Unmarshal(item, &name) != nil || isNull(item) {
+			return fmt.Errorf("categories must be a JSON array of strings")
+		}
+		if utf8.RuneCountInString(name) > 64 {
+			return fmt.Errorf("categories exceeds the server input limit of 64 characters per string")
+		}
+		for _, c := range name {
+			if unicode.IsControl(c) {
+				return fmt.Errorf("categories contains control characters, which exceed the server input policy")
+			}
 		}
 	}
-	return false
+	return nil
 }
 
 func isNull(raw json.RawMessage) bool { return strings.TrimSpace(string(raw)) == "null" }

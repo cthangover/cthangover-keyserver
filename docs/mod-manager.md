@@ -76,7 +76,7 @@ snapshot; установленные моды остаются.
 `file_ids` вместо `urls`. Сервер сохраняет поля DTO игры и не вычисляет
 `install_sha256` за неё. SHA-256 архива и размер он берёт из проверенных файлов.
 Разделы сервера не совпадают с UI-категориями: `sections[].id` — права доступа,
-`mods[].category` — фильтр интерфейса.
+`mods[].categories` — фильтр интерфейса.
 
 Для полноценного пакета возьмите DTO из экспорта игры, сохраните его поля и
 замените постоянные URLs на `file_ids`. Изменённые байты требуют нового пути и
@@ -310,3 +310,22 @@ unit-тесты редактора и его контракт сохранени
 и мод во второй, проверяет отсутствие коллекции в первом, повтор/новую версию,
 SQLite, файлы и установку на чистом профиле с приватными и публичными модами.
 С `--windowed --shots <directory>` обязательны 25 попарно различных PNG.
+
+Категории — произвольные строки, например `"categories": ["RPG", "Weap ons! 世界"]`.
+Клиент сохраняет авторский регистр, обрезает пробелы по краям, игнорирует пустые строки и убирает дубли без учёта регистра (`OrdinalIgnoreCase`).
+Первое название — основное, пустой массив означает `other`. Неизвестных или неверных названий нет; ограничений длины и количества в клиенте нет.
+Фильтр показывает все встречающиеся категории по алфавиту отображаемого названия, `other` последняя, без сворачивания.
+Перевод задаётся ключом `mod_category/<название>`; без него показывается первое авторское написание.
+
+Keyserver защищает только границы недоверенного JSON-ввода: массив до 32 строк, до 64 символов Unicode в строке, без управляющих символов.
+Превышение этих технических пределов или нестроковый JSON-элемент отклоняются с сообщением о типе/лимите ввода.
+Старое поле `category` для новых публикаций и импорта не принимается; формат — только `categories`.
+Ошибочный тип поля — ошибка записи; игра пропускает только такую запись каталога, не скрывая остальные моды.
+
+Categories are arbitrary authored strings, e.g. `"categories": ["RPG", "Weap ons! 世界"]`.
+The client trims whitespace, ignores empty strings and deduplicates with `OrdinalIgnoreCase`, preserving first spelling and order.
+There is no client count/length limit and no unknown-name validation. The first name is primary; an empty list displays as `other`.
+All actual categories appear in alphabetical display-name order, with Other last and no collapsed tail.
+`mod_category/<name>` supplies a translation; untranslated names retain their first authored spelling.
+The server only bounds untrusted JSON input: at most 32 strings, at most 64 Unicode characters per string, without control characters.
+Type/limit failures are input errors, not judgments about category names. A catalog record with a JSON type error is skipped individually by the game.
