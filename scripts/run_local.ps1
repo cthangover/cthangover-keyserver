@@ -36,13 +36,14 @@ try {
         } else {
             Add-Type -AssemblyName System.IO.Compression
             Add-Type -AssemblyName System.IO.Compression.FileSystem
-            $archive = Join-Path $root 'private/archives/private-test-v2.zip'
+            $archive = Join-Path $root 'private/archives/private-test-v3.zip'
+            # A new fixture path avoids reusing legacy metadata or changing an imported archive.
             if (-not (Test-Path $archive)) {
                 $zip = [IO.Compression.ZipFile]::Open($archive, [IO.Compression.ZipArchiveMode]::Create)
                 try {
                     $entry = $zip.CreateEntry('manifest.json')
                     $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
-                    try { $writer.Write('{"id":"private_test_pack","name":"Private catalog test","version":"1.0.0","category":"other","description":"Local private catalog integration fixture"}') }
+                    try { $writer.Write('{"id":"private_test_pack","name":"Private catalog test","version":"1.0.0","categories":["other"],"description":"Local private catalog integration fixture"}') }
                     finally { $writer.Dispose() }
                     $entry = $zip.CreateEntry('data/check.txt')
                     $writer = New-Object IO.StreamWriter($entry.Open(), (New-Object Text.UTF8Encoding($false)))
@@ -54,10 +55,10 @@ try {
             $source = @{
                 sections = @(@{ id = 'local_test'; mods = @(@{
                     id = 'private_test_pack'; name = 'Private catalog test'; version = '1.0.0'
-                    category = 'other'; description = 'Local private catalog integration fixture'
-                    downloads = @(@{ version = '1.0.0'; file_ids = @('private-test-v2') })
+                    categories = @('other'); description = 'Local private catalog integration fixture'
+                    downloads = @(@{ version = '1.0.0'; file_ids = @('private-test-v3') })
                 }); collections = @() })
-                files = @(@{ id = 'private-test-v2'; path = 'private-test-v2.zip'; name = 'private-test-v2.zip'; sha256 = $hash })
+                files = @(@{ id = 'private-test-v3'; path = 'private-test-v3.zip'; name = 'private-test-v3.zip'; sha256 = $hash })
             }
         }
         $utf8 = New-Object Text.UTF8Encoding($false)
