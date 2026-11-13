@@ -65,8 +65,18 @@ The launcher path, selected version and Go installation are printed before build
 A direct Explorer launch pauses on success or failure. For scripts and CI, use
 `build.bat --no-pause` or set `KEYSERVER_NO_PAUSE=1`.
 
-In the game, add the catalog `127.0.0.1:18080` with the key from
-`local-dev/local.token` and install `Private catalog test`.
+The launcher creates `local-dev/local-author.token`: a stable author identity
+with read and publishing access to `local_test`, without administrator privileges.
+Restarts preserve this key and identity. An older `local-dev/local.token` is left
+unchanged; it may be read-only and cannot grant publishing access.
+
+If you used the old launcher, stop the server (Ctrl+C) and run `run_local.bat`
+again. In the game, open Mods & Collections → Catalogs, select
+`http://127.0.0.1:18080`, paste the **contents** of `local-dev/local-author.token`
+into the key field and save. Do not paste the file path. Then open an installed
+mod's card → Publish mod, choose this server and `local_test`, accept author
+consent if requested, and publish. You can also install `Private catalog test`.
+Keep the existing master keys and server database.
 
 ### Run your own catalog
 

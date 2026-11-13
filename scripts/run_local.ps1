@@ -18,13 +18,14 @@ try {
             & $issuer init --out keys --audience cthangover-local-dev
             if ($LASTEXITCODE -ne 0) { throw "Test key initialization failed: $LASTEXITCODE" }
         }
-        if (-not (Test-Path 'local.token')) {
-            & $issuer issue --issuer keys/issuer.json --registry registry.json --user local-tester --sections local_test --out local.token
+        if (-not (Test-Path 'local-author.token')) {
+            & $issuer issue --issuer keys/issuer.json --registry keys/registry.json --user local-tester --sections local_test --new-author --out local-author.token
             if ($LASTEXITCODE -ne 0) { throw "Test token issue failed: $LASTEXITCODE" }
         }
-        & $server import --record local.token.record.json
+        & $server import --record local-author.token.record.json
         if ($LASTEXITCODE -ne 0) { throw "Registration import failed: $LASTEXITCODE" }
-        # Prefer real filesystem mods in the section allowed by the existing local key.
+        # The separate author key repairs older local-dev folders without replacing their reader keys.
+        # Prefer real filesystem mods in the section allowed by the local author.
         $storage = Join-Path $root 'private/mods'
         New-Item -ItemType Directory -Force $storage | Out-Null
         $diskMods = @(Get-ChildItem -Path (Join-Path $storage 'local_test/*/*/manifest.json') -File -ErrorAction SilentlyContinue)
@@ -65,11 +66,17 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Catalog import failed: $LASTEXITCODE" }
         $url = "http://127.0.0.1:$Port/v1/catalog"
         $tokenFiles = @{}
-        $tokenFiles[$url] = Join-Path $root 'local.token'
+        $tokenFiles[$url] = Join-Path $root 'local-author.token'
         $config = @{ catalog_urls = @($url); catalog_token_files = $tokenFiles }
         [IO.File]::WriteAllText((Join-Path $root 'game-config.example.json'), ($config | ConvertTo-Json -Depth 5), $utf8)
         Write-Host "Catalog URL: $url"
-        Write-Host "Token file (not printed): $(Join-Path $root 'local.token')"
+        Write-Host "Author key file (not printed): $(Join-Path $root 'local-author.token')"
+        Write-Host 'This key can read and publish in local_test; it is not an administrator key.'
+        Write-Host 'In the game: Mods & Collections -> Catalogs -> select this server -> paste the author key -> Save.'
+        Write-Host 'Then open an installed mod -> Publish mod -> local_test -> Publish.'
+        if (Test-Path 'local.token') {
+            Write-Host 'An older local.token was kept unchanged. Replace its value in the game with local-author.token to enable publishing.'
+        }
         Write-Host "Game config example: $(Join-Path $root 'game-config.example.json')"
         if (-not $PrepareOnly) {
             Write-Host 'Local HTTP server; stop with Ctrl+C. Output is also saved to local-dev/server.log.'
