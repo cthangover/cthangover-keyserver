@@ -5,7 +5,7 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 try {
     if ($Port -lt 1 -or $Port -gt 65535) { throw 'Port must be in 1..65535' }
     if (-not (Test-Path 'bin/keyserver.exe') -or -not (Test-Path 'bin/keyissuer.exe')) {
-        & cmd.exe /d /c build.bat
+        & cmd.exe /d /c build.bat --no-pause
         if ($LASTEXITCODE -ne 0) { throw "Build failed: $LASTEXITCODE" }
     }
     $server = (Resolve-Path 'bin/keyserver.exe').Path

@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 if exist "bin\keyissuer.exe" goto ready
-call build.bat
+call build.bat --no-pause
 if errorlevel 1 goto failed
 :ready
 powershell.exe -NoLogo -NoProfile -STA -ExecutionPolicy Bypass -File "%~dp0scripts\keyissuer_gui.ps1" %*

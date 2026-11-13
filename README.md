@@ -46,8 +46,9 @@ manager. Authors you trust can publish their mods to your catalog from the game.
 
 ## Quick start
 
-Requirements: [Go](https://go.dev/dl/) 1.26.10 or newer. SQLite is built in
-(pure Go), no C compiler needed.
+Builds use [Go](https://go.dev/dl/) at the version required by `go.mod`
+(currently 1.26.10) or newer; the Windows script can select it automatically.
+SQLite is built in (pure Go), no C compiler needed.
 
 ### Try it locally on Windows
 
@@ -55,6 +56,14 @@ Requirements: [Go](https://go.dev/dl/) 1.26.10 or newer. SQLite is built in
 build.bat       :: builds bin\keyserver-linux-amd64, bin\keyserver.exe, bin\keyissuer.exe
 run_local.bat   :: disposable keys and a test mod in local-dev\, server on http://127.0.0.1:18080
 ```
+
+`build.bat` uses Go from PATH, or the `go.exe` selected by `KEYSERVER_GO`.
+If `GOTOOLCHAIN` is unset, it uses `auto` to download the version required by
+`go.mod`; Go verifies the download through its checksum database. Explicit
+`GOTOOLCHAIN` settings are preserved (`local` requires a sufficiently new Go).
+The launcher path, selected version and Go installation are printed before building.
+A direct Explorer launch pauses on success or failure. For scripts and CI, use
+`build.bat --no-pause` or set `KEYSERVER_NO_PAUSE=1`.
 
 In the game, add the catalog `127.0.0.1:18080` with the key from
 `local-dev/local.token` and install `Private catalog test`.

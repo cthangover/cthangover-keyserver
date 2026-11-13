@@ -20,7 +20,12 @@ CGO_ENABLED=0 go build -trimpath -o keyissuer ./cmd/keyissuer
 
 `keyserver` — Linux amd64. `keyissuer` собирается для текущей ОС и остаётся
 у владельца. В Windows [build.bat](../build.bat) сразу создаёт Linux-сервер
-и Windows EXE. Для Linux ARM64 замените `GOARCH=amd64` на `arm64`.
+и Windows EXE. Он использует `GOTOOLCHAIN=auto`, если переменная не задана:
+Go скачает версию из `go.mod` с проверкой через базу контрольных сумм.
+Явные `GOTOOLCHAIN` и `KEYSERVER_GO` сохраняются. В скриптах и CI вызывайте
+`build.bat --no-pause` (или задайте `KEYSERVER_NO_PAUSE=1`); прямой запуск из
+Проводника оставляет окно открытым после успеха и ошибки.
+Для Linux ARM64 замените `GOARCH=amd64` на `arm64`.
 
 На доверенном компьютере владельца, вне публичного сервера:
 
