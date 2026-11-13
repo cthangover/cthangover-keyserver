@@ -16,6 +16,7 @@ import threading
 import tempfile
 import urllib.request
 import time
+import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
 
@@ -40,9 +41,19 @@ class PublicCatalog(http.server.BaseHTTPRequestHandler):
 
 
 def main():
+    if "--suite=private_real_mods" in sys.argv or ("--suite" in sys.argv and sys.argv[sys.argv.index("--suite") + 1:][:1] == ["private_real_mods"]):
+        from private_real_mods import main as real_mods_main
+        arguments = sys.argv[1:]
+        if "--suite=private_real_mods" in arguments:
+            arguments.remove("--suite=private_real_mods")
+        else:
+            index = arguments.index("--suite")
+            del arguments[index:index + 2]
+        real_mods_main(arguments)
+        return
     parser = argparse.ArgumentParser()
     parser.add_argument("--godot", default=os.environ.get("GODOT_BIN") or shutil.which("godot.exe"))
-    parser.add_argument("--suite", choices=["private_catalog", "catalog_servers", "publishing"], default="private_catalog")
+    parser.add_argument("--suite", choices=["private_catalog", "catalog_servers", "publishing", "private_real_mods"], default="private_catalog")
     parser.add_argument("--windowed", action="store_true")
     parser.add_argument("--shots", type=Path, help="optional folder for documentation screenshots of the catalog windows")
     args = parser.parse_args()
@@ -109,7 +120,7 @@ def main():
                         time.sleep(0.05)
                 env = os.environ.copy()
                 env["CTHANGOVER_PRIVATE_CATALOG_URL"] = origin + "/v1/catalog"
-                env["CTHANGOVER_PRIVATE_TOKEN_FILE"] = str(fixture / "local.token")
+                env["CTHANGOVER_PRIVATE_TOKEN_FILE"] = str(fixture / ("local.token" if args.suite == "publishing" else "local-author.token"))
                 env["CTHANGOVER_PUBLISH_ADMIN_TOKEN_FILE"] = str(fixture / "admin.token")
                 env["CTHANGOVER_PUBLISH_MASKED_TOKEN_FILE"] = str(fixture / "masked.token")
                 env["CTHANGOVER_PUBLISH_TOKEN_FILE"] = str(fixture / "publish.token")

@@ -227,6 +227,54 @@ as the complete consent. Unknown versions require the server's HTTPS link and
 explicit confirmation of that version. Without `author_consent`, retain the old
 publishing flow. See the README for server flags, retention and local withdrawal.
 
+## Real private mods / Настоящие приватные моды
+
+English: `tests/private_real_mods.py` is shared by the platform entry points.
+It mirrors the sibling game without repositories, builds the core, creates temporary
+author keys, starts a loopback server and drives the actual mod manager controls.
+The fixture publishes `world3d_base` and `world3d_editor` twice at `0.1.0`, then at
+`0.1.1`; checks database/file/release/catalog hashes; installs both cards in a clean
+profile; then installs local and private-catalog collection fixtures with private
+mods and real public exports. `ui_base` is the GUI bootstrap dependency and stays
+installed. Missing `tools_base`, `schema_base` and `expressions_base` come from the
+public fixture; an interrupted public transfer must resume with Range/If-Range.
+Expired private grants are invalidated before the GUI install action. All profiles,
+keys and server storage are temporary; evidence omits bearer and download secrets.
+The game must already contain the sibling `mods_private` sources. An old Linux
+keyissuer needs rebuilding from `./cmd/keyissuer` and passing through `--issuer`.
+
+Русский: общий стенд копирует игру без репозиториев, собирает ядро и запускает
+сервер с временными ключами, профилями и хранилищем. Настоящие 3D-моды публикуются
+через карточку и форму, включая повтор и новую версию; сверяются БД, файлы релиза
+и хеши. Установка карточек и двух коллекций проверяется в отдельных профилях.
+`ui_base` остаётся загрузочной зависимостью самого GUI; остальные недостающие
+публичные зависимости скачиваются из локального HTTP-каталога. Проверяются
+докачка после обрыва и обновление истёкших приватных ссылок. Стенд проверяет и CLI-импорт документа, и публикацию пакета коллекции из GUI.
+Секреты не сохраняются в доказательствах; реальные настройки игрока не меняются.
+
+```powershell
+python tests/integration_windows.py --suite private_real_mods --godot C:/tools/godot-mono.exe --output C:/temp/private-real-evidence --windowed --shots C:/temp/private-real-shots
+```
+
+```sh
+source /workspace/tools/env.sh
+export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
+python3 tests/integration_linux.py --issuer /tmp/keyissuer-linux-amd64 --output /tmp/private-real-evidence --skip-render-contracts
+```
+
+English: headless mode can run the foundation contracts, editor unit tests and the
+inspector save/reopen contract. Pixel/FramePostDraw contracts need `--windowed` and
+a display; `--skip-render-contracts` records them as deferred, never passed. Optional
+screenshots use the game's HDR-aware `ViewportCapture`. Use a fresh output folder
+for each run. `--prepared-game-project` accepts only a disposable pre-made mirror.
+
+Русский: `--skip-render-contracts` оставляет пиксельные контракты для прогона с
+окном; они не объявляются пройденными. При этом выполняются контракты основы,
+unit-тесты редактора и его контракт сохранения/повторного открытия инспектора.
+Снимки создаются через HDR-корректный `ViewportCapture`. Для каждого прогона нужен
+новый каталог доказательств; `--prepared-game-project` предназначен только для
+заранее подготовленного временного зеркала.
+
 ## Публикация коллекций и выбор репозитория
 
 В галерее и редакторе схемы у встроенной или пользовательской коллекции есть
