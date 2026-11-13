@@ -117,7 +117,12 @@ function Invoke-IssuerUiIssue {
         }
         $script:issuerControls.CopyToken.IsEnabled = $true
         $script:issuerControls.OpenFolder.IsEnabled = $true
-        Set-IssuerStatus ("Ключ выдан: {0}`nПользователю — .token; администратору для импорта — .record.json. Для перевыпуска откройте .user.json." -f $result.TokenPath)
+        $access = if ($request.CanPublish) {
+            "Публикация разрешена в разделах: " + ($request.Sections -join ', ') + ". ID автора: " + $result.AuthorId
+        } else {
+            'Только чтение и скачивание. Для публикации выберите «Новый пользователь» и выпустите новый ключ с отметкой «Разрешить загружать новые моды и обновлять свои» и разрешённым разделом; импортируйте новую .record.json на сервер.'
+        }
+        Set-IssuerStatus ("Ключ выдан: {0}`n{1}`nПользователю — .token; администратору для импорта — .record.json. Для перевыпуска откройте .user.json." -f $result.TokenPath, $access)
     } catch { Set-IssuerStatus $_.Exception.Message $true }
     finally { Set-IssuerBusy $false }
 }

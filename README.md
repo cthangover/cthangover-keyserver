@@ -82,7 +82,12 @@ keyserver serve --db data/keys.db --keys keys/server.json \
 
 On Windows, `keyissuer_gui.bat` opens a window for creating the master pair and
 issuing and renewing keys, including administrator keys, without the command line. For a
-publishing author add `--author-id <stable-id>`; for a catalog administrator use
+publishing author, check **Allow uploading new mods and updating own mods** in
+that window, specify a section such as `local_test`, and leave a new author's ID
+blank to generate it. Use a new `.token` filename and import its `.record.json`
+on the server. For an existing author, restore the same ID via Renew from old key
+or `.user.json` to retain ownership. In the CLI use `--new-author` for a new
+author or `--author-id <stable-id>` for renewal; for a catalog administrator use
 `--admin` (an expiry is required). `keyissuer purge-expired` (or the window's
 "Хранение данных" tab) deletes the files of keys that expired more than 30 days
 ago, nicknames included.
